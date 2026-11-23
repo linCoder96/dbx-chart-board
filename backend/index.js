@@ -10,7 +10,7 @@ const os = require("node:os");
 const readline = require("node:readline");
 
 const PLUGIN_ID = "com.dnl.dbx-chart-board";
-const PLUGIN_VERSION = "0.2.0";
+const PLUGIN_VERSION = "0.1.0";
 const STORE_KEY = "chart-board:v1";
 const DATA_DIR = process.env.DBX_PLUGIN_DATA_DIR || path.join(os.homedir(), ".dbx-dev", "chart-board-backend");
 const STORAGE_FILE = path.join(DATA_DIR, "ui-storage.json");
