@@ -33,6 +33,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       DBX_PLUGIN_CI: "1"
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
 
