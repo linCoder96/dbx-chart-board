@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
 ### Added
+- Connection provider contribution: ChatBoard now appears in the New Connection dialog
+  (plugin category) and its board-workspace connections show up in the connection tree;
+  opening one enters the board workbench. Sidecar implements the fixed
+  `connection/test` / `connection/connect` / `connection/disconnect` lifecycle
+  (local workspace, no network endpoint) and advertises the `connections` backend capability.
+- Datasource picker in the workbench topbar: when opened from a ChatBoard connection,
+  the board binds a real database connection via `host.connections:read`
+  (`getConnections()`); the choice is remembered per plugin. Cards created in this mode
+  carry the chosen connection id; opening from a real database connection behaves as before.
 - Board-library (workspace) model: every ChatBoard connection is an isolated board library;
   boards are namespaced per connection. Storage moves to `chart-board:v2`
   (`activeWorkspaceId` + `workspaces`), migrated in place from `chart-board:v1` on first read
@@ -31,8 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DBX_HOME` defaults and install the local platform's package.
 
 ### Changed
-- Plugin version stays at 0.2.0 until release (bump only on actual publish); terminology
-  unified（面板 → 看板）; sidecar `list_boards` returns the active workspace plus the
+- Manifest permissions now include `host.connections:read`.
+- Terminology unified（面板 → 看板）; sidecar `list_boards` returns the active workspace plus the
   workspace list; `scripts/grant_local.py` no longer writes `chart-board-config.json`
   (agent cards follow the board default datasource).
 - Fixes from real DBX host verification: host `storage.get(KEY)` returns only that key's
@@ -40,22 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uses `connectionType:"chart-board"` + `connection.name` (workspace isolation now works);
   inferred specs are column-name based and must be resolved to indexes before charting
   (result-view preview and card fallback both fixed).
-
-## [0.2.0] - 2026-11-27
-
-### Added
-- Connection provider contribution: ChatBoard now appears in the New Connection dialog
-  (plugin category) and its board-workspace connections show up in the connection tree;
-  opening one enters the board workbench. Sidecar implements the fixed
-  `connection/test` / `connection/connect` / `connection/disconnect` lifecycle
-  (local workspace, no network endpoint) and advertises the `connections` backend capability.
-- Datasource picker in the workbench topbar: when opened from a ChatBoard connection,
-  the board binds a real database connection via `host.connections:read`
-  (`getConnections()`); the choice is remembered per plugin. Cards created in this mode
-  carry the chosen connection id; opening from a real database connection behaves as before.
-
-### Changed
-- Plugin version bumped to 0.2.0; manifest permissions now include `host.connections:read`.
 
 ## [0.1.0] - 2026-11-20
 

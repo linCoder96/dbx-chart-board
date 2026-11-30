@@ -11,12 +11,22 @@ ChatBoard turns SQL query results into a persistent, conversation-driven dashboa
 - **MCP agent tools**: `list_boards`, `add_card`, `remove_card` exposed on the external
   `dbx-mcp` server. An agent can query with `dbx_execute_query`, pick a chart from the data
   shape, and call `add_card` — the card appears in an open workbench within ~2 seconds.
-- **Safety**: read-only `host.data:read` queries with per-connection consent; SQL shown on
-  every card; row/point/category caps; cards persist via `host.storage` (no result data cached).
+- **Safety**: read-only `host.data:read` queries with per-connection consent;
+  `host.connections:read` enumerates sanitized connection summaries (no secrets) for the
+  datasource pickers; SQL shown on every card; row/point/category caps; cards persist via
+  `host.storage` (no result data cached).
 - **Connection-provider entry**: ChatBoard shows up in the New Connection dialog (plugin
   category). A created board-workspace connection lives in the connection tree and opens
   straight into the board; the workbench binds a real database via a datasource picker
   (`host.connections:read`) when opened from a ChatBoard connection.
+- **Board libraries**: every ChatBoard connection is an isolated board library — boards are
+  namespaced per connection and storage migrates in place (`chart-board:v2`). Agent
+  `add_card` writes to the currently active library by default; `remove_card` searches all.
+- **Board default datasource**: the topbar picker sets the board's default connection; cards
+  follow it unless a card overrides `connectionId` in its dialog.
+- **Add to board from results**: a query result's toolbar gains「添加到看板」— add the result
+  as a card with an inferred spec and preview, strictly same-source (only boards whose
+  default datasource equals the result connection are listed).
 - **Result-view entry**: right-click a connection → Open ChatBoard.
 - **Cross-platform builds**: per-platform packages for Windows x64, macOS Apple Silicon
   (`darwin-arm64`), and Linux x64, each with the in-package manifest rewritten to its
