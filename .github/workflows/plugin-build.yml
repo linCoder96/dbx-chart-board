@@ -95,7 +95,7 @@ jobs:
           for sub in sorted(build_dir.iterdir()):
               if not sub.is_dir():
                   continue
-              for p in sub.iterdir():
+              for p in sorted(sub.rglob("*")):
                   if p.name == "release-candidates.json":
                       for c in json.loads(p.read_text())["candidates"]:
                           candidates.append(c)
