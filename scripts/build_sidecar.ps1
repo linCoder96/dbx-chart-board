@@ -16,8 +16,7 @@ if ($machine -ne $arch) {
   Write-Error "本机架构（$machine）与目标（$Target）不一致：bun --compile 不支持交叉编译"
 }
 
-Get-Command bun -ErrorAction SilentlyContinue | Out-Null
-if ($LASTEXITCODE -ne 0) {
+if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
   Write-Error "未找到 bun：npm i -g bun 或见 https://bun.sh"
 }
 
