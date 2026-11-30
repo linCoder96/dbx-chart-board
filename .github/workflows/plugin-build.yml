@@ -1,0 +1,119 @@
+name: Build DBX plugin
+
+# 打 tag（如 v0.3.0）或手动触发：在 GitHub 各平台 runner 上编译 sidecar、
+# 打包 dbxp、更新 release-candidates.json 并上传 Release 资产。
+#
+# dbx manifest schema 只允许单一 executable 路径，因此每个平台一个 .dbxp 包：
+#   com.dnl.dbx-chart-board-<ver>-<os>-<arch>.dbxp
+# 包内 manifest.json 由 scripts/package_prebuilt.py 自动改写为对应平台路径。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 本机架构自动检测（见 scripts/build_sidecar.*）；
+        # macos-latest 为 arm64，需要 darwin-x64 时加 runner: [macos-intel]
+        include:
+          - { os: macos-latest, target: darwin-arm64 }
+          - { os: ubuntu-latest, target: linux-x64 }
+          - { os: windows-latest, target: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      DBX_PLUGIN_CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Build sidecar (bun --compile)
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            pwsh -NoProfile -File scripts/build_sidecar.ps1 -Target ${{ matrix.target }}
+          else
+            bash scripts/build_sidecar.sh ${{ matrix.target }}
+          fi
+
+      - name: Package .dbxp
+        run: python scripts/package_prebuilt.py ${{ matrix.target }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbx-plugin-${{ matrix.target }}
+          path: |
+            dist/com.dnl.dbx-chart-board-*.dbxp
+            dist/com.dnl.dbx-chart-board-*.artifact.json
+            release-candidates.json
+          if-no-files-found: error
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dbx-plugin-*
+          path: build
+          merge-multiple: false
+
+      - name: Collect packages & merge release-candidates.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          build_dir = Path("build")
+          candidates = []
+          for sub in sorted(build_dir.iterdir()):
+              if not sub.is_dir():
+                  continue
+              for p in sub.iterdir():
+                  if p.name == "release-candidates.json":
+                      for c in json.loads(p.read_text())["candidates"]:
+                          candidates.append(c)
+                  elif p.suffix == ".dbxp" or p.suffix == ".json":
+                      p.rename(Path("dist") / p.name)
+          assert candidates, "没有收集到任何候选包"
+          candidates.sort(key=lambda c: c["target"])
+          out = {"candidates": candidates}
+          Path("release-candidates.json").write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+          print(json.dumps([c["target"] for c in candidates]))
+          PY
+
+      - name: Update GitHub Release with assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          for f in dist/*.dbxp dist/*.artifact.json release-candidates.json; do
+            gh release upload "$RELEASE_TAG" "$f" --clobber
+          done
+          echo "已上传资产到 Release $RELEASE_TAG"

@@ -6,12 +6,22 @@
 import json
 import os
 import sqlite3
+import sys
 from pathlib import Path
 import time
 import uuid
 from datetime import datetime, timezone
 
-DB = os.environ.get("DBX_HOME", str(Path.home() / "AppData" / "Roaming" / "com.dbx.app")) + "/dbx.db"
+
+def _default_dbx_home() -> str:
+    if os.name == "nt":
+        return str(Path.home() / "AppData" / "Roaming" / "com.dbx.app")
+    if sys.platform == "darwin":
+        return str(Path.home() / "Library" / "Application Support" / "com.dbx.app")
+    return str(Path.home() / ".config" / "com.dbx.app")
+
+
+DB = os.environ.get("DBX_HOME", _default_dbx_home()) + "/dbx.db"
 PLUGIN_ID = "com.dnl.dbx-chart-board"
 CONTRIBUTION = f"{PLUGIN_ID}.workbench"
 CONNECTION_ID = os.environ.get("DBX_DEMO_CONNECTION_ID", "")

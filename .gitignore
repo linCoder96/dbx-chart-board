@@ -3,4 +3,7 @@
 .dbx-repository-signing-key.env
 .DS_Store
 *.log
-/backend/bin/*/*.exe
+# 预编译 Sidecar 二进制（各平台，由 scripts/build_sidecar.* 生成；GitHub 100MB 限制）
+/backend/bin/*
+!backend/bin/.gitkeep
+__pycache__/

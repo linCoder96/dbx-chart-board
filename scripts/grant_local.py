@@ -6,10 +6,19 @@
 import json
 import os
 import sqlite3
+import sys
 from pathlib import Path
 from datetime import datetime, timezone
 
-DB = os.environ.get("DBX_HOME", str(Path.home() / "AppData" / "Roaming" / "com.dbx.app")) + "/dbx.db"
+def _default_dbx_home() -> str:
+    if os.name == "nt":
+        return str(Path.home() / "AppData" / "Roaming" / "com.dbx.app")
+    if sys.platform == "darwin":
+        return str(Path.home() / "Library" / "Application Support" / "com.dbx.app")
+    return str(Path.home() / ".config" / "com.dbx.app")
+
+
+DB = os.environ.get("DBX_HOME", _default_dbx_home()) + "/dbx.db"
 PLUGIN_ID = "com.dnl.dbx-chart-board"
 CONNECTION_ID = os.environ.get("DBX_DEMO_CONNECTION_ID", "")  # 可选：要授权的示例连接 ID
 
@@ -31,13 +40,6 @@ def main() -> None:
         },
         "disabledTools": [],
     }
-    data_dir = os.path.join(os.path.dirname(DB), "plugin-data", PLUGIN_ID)
-
-    os.makedirs(data_dir, exist_ok=True)
-    if CONNECTION_ID:
-        with open(os.path.join(data_dir, "chart-board-config.json"), "w", encoding="utf-8") as handle:
-            json.dump({"defaultConnectionId": CONNECTION_ID}, handle)
-        print("已写入 Agent 卡片默认连接配置")
     grants = settings.setdefault("plugin_data_grants", {})
     allowed = grants.get(PLUGIN_ID) or []
     if isinstance(allowed, list) and CONNECTION_ID and CONNECTION_ID not in allowed:
