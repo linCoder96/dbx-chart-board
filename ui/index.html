@@ -32,6 +32,7 @@
       .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
       .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: none; }
       .brand h1 { margin: 0; font-size: 15px; font-weight: 700; white-space: nowrap; }
+      .brand .ws-name { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
       .board-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
       select, input, textarea { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
       select { max-width: 220px; }
@@ -74,6 +75,12 @@
       .hint { font-size: 12px; color: var(--muted); line-height: 1.6; }
       .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
       .dialog-hint { min-height: 18px; font-size: 12px; line-height: 1.6; color: var(--accent); }
+      #result-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+      .rv-body { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; overflow: auto; }
+      .rv-sql { font-family: Consolas, "Courier New", monospace; font-size: 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .rv-preview { min-height: 260px; flex: 1; border: 1px dashed var(--border); border-radius: 10px; }
+      .rv-actions { display: flex; align-items: center; gap: 10px; }
+      .rv-status { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
       .hidden { display: none !important; }
     </style>
   </head>
@@ -82,11 +89,15 @@
       <div class="brand">
         <span class="dot"></span>
         <h1 id="app-title">对话图表看板</h1>
+        <span id="workspace-name" class="ws-name"></span>
       </div>
       <div class="board-controls">
-        <select id="board-select" aria-label="面板"></select>
-        <button id="new-board" class="ghost" type="button">+ 新建面板</button>
-        <button id="delete-board" class="ghost danger" type="button">删除面板</button>
+        <select id="datasource-select" class="hidden" aria-label="看板默认数据源"></select>
+        <select id="board-select" aria-label="看板"></select>
+        <input id="board-rename-input" class="hidden" maxlength="60" aria-label="看板名称" />
+        <button id="rename-board" class="ghost" type="button">重命名</button>
+        <button id="new-board" class="ghost" type="button">+ 新建看板</button>
+        <button id="delete-board" class="ghost danger" type="button">删除看板</button>
       </div>
     </header>
 
@@ -116,6 +127,10 @@
           <textarea id="f-sql" spellcheck="false" placeholder="SELECT date, channel, count(*) AS orders FROM orders GROUP BY 1, 2 ORDER BY 1"></textarea>
         </div>
         <div class="field-row">
+          <div class="field">
+            <label for="f-connection">数据源</label>
+            <select id="f-connection"></select>
+          </div>
           <div class="field">
             <label for="f-database">数据库（可选，默认当前连接库）</label>
             <input id="f-database" type="text" placeholder="" />
@@ -170,6 +185,30 @@
       </div>
     </dialog>
 
+    <section id="result-view" class="hidden">
+      <div class="rv-body">
+        <div id="rv-sql" class="rv-sql"></div>
+        <div class="field-row">
+          <div class="field">
+            <label for="rv-workspace">目标看板库</label>
+            <select id="rv-workspace"></select>
+          </div>
+          <div class="field">
+            <label for="rv-board">目标看板</label>
+            <select id="rv-board"></select>
+          </div>
+          <div class="field">
+            <label for="rv-title">卡片标题</label>
+            <input id="rv-title" type="text" maxlength="120" placeholder="查询图表" />
+          </div>
+        </div>
+        <div id="rv-preview" class="rv-preview"></div>
+        <div class="rv-actions">
+          <span id="rv-status" class="rv-status"></span>
+          <button id="rv-add" class="primary" type="button">添加到看板</button>
+        </div>
+      </div>
+    </section>
     <script src="vendor/echarts.min.js"></script>
     <script src="app.js"></script>
   </body>

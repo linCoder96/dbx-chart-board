@@ -1,12 +1,14 @@
 /* 对话图表看板 —— DBX 纯前端插件
- * 从连接右键打开：把只读 SQL 结果渲染为可保存的 ECharts 图表面板。
- * 权限：host.data:read（queryData 只读查询）+ host.storage（面板持久化）。
+ * 从看板库（ChatBoard 连接）或数据库连接右键打开：把只读 SQL 结果渲染为可保存的 ECharts 图表看板。
+ * 权限：host.data:read（queryData 只读查询）+ host.storage（看板持久化）。
  */
 (() => {
   "use strict";
 
   const plugin = window.dbxPlugin;
-  const STORE_KEY = "chart-board:v1";
+  const STORE_KEY = "chart-board:v2";
+  const DEFAULT_WORKSPACE_ID = "default"; // 与 backend 同值字面量
+  const DEFAULT_WORKSPACE_NAME = "默认看板库";
   // 与 DBX 内置 AI 图表协议对齐的护栏数值（防止大结果集拖垮 WebView）
   const MAX_ROWS = 2000;
   const MAX_POINTS = 5000;
@@ -16,6 +18,8 @@
   const els = {
     title: document.getElementById("app-title"),
     boardSelect: document.getElementById("board-select"),
+    workspaceName: document.getElementById("workspace-name"),
+    datasource: document.getElementById("datasource-select"),
     newBoard: document.getElementById("new-board"),
     deleteBoard: document.getElementById("delete-board"),
     banner: document.getElementById("banner"),
@@ -31,6 +35,7 @@
     fTitle: document.getElementById("f-title"),
     fSql: document.getElementById("f-sql"),
     fDatabase: document.getElementById("f-database"),
+    fConnection: document.getElementById("f-connection"),
     btnQuery: document.getElementById("btn-query"),
     specSection: document.getElementById("spec-section"),
     fType: document.getElementById("f-type"),
@@ -43,12 +48,28 @@
     dlgHint: document.getElementById("dlg-hint"),
     dlgCancel: document.getElementById("dlg-cancel"),
     dlgSave: document.getElementById("dlg-save"),
+    resultView: document.getElementById("result-view"),
+    rvSql: document.getElementById("rv-sql"),
+    rvWorkspace: document.getElementById("rv-workspace"),
+    rvBoard: document.getElementById("rv-board"),
+    rvTitle: document.getElementById("rv-title"),
+    rvPreview: document.getElementById("rv-preview"),
+    rvAdd: document.getElementById("rv-add"),
+    rvStatus: document.getElementById("rv-status"),
+    renameBoard: document.getElementById("rename-board"),
+    boardRenameInput: document.getElementById("board-rename-input"),
   };
 
   // ---------- 宿主状态 ----------
   let context = {};
   let connectionId = "";
   let defaultDatabase = "";
+  let contextIsPlugin = false; // 上下文连接是 ChatBoard 看板工作区（plugin 连接），不能当查询目标
+  let datasourceOptions = [];
+  let workspaceId = ""; // 当前看板库：ChatBoard 连接 id 或 default
+  let workspaceName = "";
+  let v2State = null; // 完整 v2 状态驻留内存（含全部看板库）
+
 
   // ---------- 持久化状态 ----------
   let boards = [];
@@ -100,34 +121,88 @@
     els.status.textContent = message || "";
   }
 
-  // ---------- 存储 ----------
+  // ---------- 存储（v2 工作区契约：与 sidecar backend 同一份迁移/ensure 逻辑） ----------
 
-let lastPersistedSnapshot = "";
+  let lastPersistedSnapshot = "";
+  /**
+   * 读取方迁移：无 v2 时从 v1 构建，v1 原样保留；二者皆无 → 空的 default 看板库。
+   * 宿主 plugin.storage.get(KEY) 只返回「该 key 的值」而不是整个 ui-storage map，
+   * 因此 v1 必须用单独的 get("chart-board:v1") 读取（与 backend 读整文件不同）。
+   */
+  function migrateToV2(raw, v1Raw) {
+    if (raw && typeof raw === "object" && !Array.isArray(raw) && raw.workspaces && typeof raw.workspaces === "object") {
+      return raw;
+    }
+    const v1 = v1Raw && typeof v1Raw === "object" && Array.isArray(v1Raw.boards) ? v1Raw : null;
+    const migratedBoards = v1 ? v1.boards.filter((board) => board && typeof board === "object") : [];
+    const migratedActiveId =
+      v1 && typeof v1.activeBoardId === "string" && migratedBoards.some((board) => board.id === v1.activeBoardId)
+        ? v1.activeBoardId
+        : migratedBoards[0]
+          ? migratedBoards[0].id
+          : "";
+    const workspaces = {};
+    workspaces[DEFAULT_WORKSPACE_ID] = { name: DEFAULT_WORKSPACE_NAME, activeBoardId: migratedActiveId, boards: migratedBoards };
+    return { activeWorkspaceId: DEFAULT_WORKSPACE_ID, workspaces };
+  }
+
+  /** ensure 当前看板库：补首板「我的看板」、懒补 defaultConnectionId、校准 activeBoardId；返回该看板库引用 */
+  function ensureLocalWorkspace() {
+    if (!v2State || typeof v2State !== "object" || !v2State.workspaces || typeof v2State.workspaces !== "object") {
+      v2State = migrateToV2(null);
+    }
+    const id = workspaceId || DEFAULT_WORKSPACE_ID;
+    const existing = v2State.workspaces[id];
+    const workspace =
+      existing && typeof existing === "object"
+        ? existing
+        : { name: workspaceName || DEFAULT_WORKSPACE_NAME, activeBoardId: "", boards: [] };
+    v2State.workspaces[id] = workspace;
+    if (workspaceName) workspace.name = workspaceName; // 看板库名归连接所有
+    if (!Array.isArray(workspace.boards)) workspace.boards = [];
+    if (workspace.boards.length === 0) {
+      workspace.boards.push({ id: uid(), name: "我的看板", defaultConnectionId: "", cards: [] });
+    }
+    for (const board of workspace.boards) {
+      if (typeof board.defaultConnectionId !== "string") board.defaultConnectionId = "";
+    }
+    if (typeof workspace.activeBoardId !== "string" || !workspace.boards.some((board) => board.id === workspace.activeBoardId)) {
+      workspace.activeBoardId = workspace.boards[0].id;
+    }
+    return workspace;
+  }
+
+  /** 从 v2State 重读当前看板库到渲染状态（boards/activeBoardId） */
+  function syncBoardsFromWorkspace() {
+    const workspace = ensureLocalWorkspace();
+    boards = workspace.boards;
+    activeBoardId = workspace.activeBoardId;
+    return workspace;
+  }
+
   async function loadState() {
     if (!plugin.capabilities || !plugin.capabilities.storage) {
-      setStatus("当前宿主不提供 host.storage，面板仅在本页会话内保留");
+      setStatus("当前宿主不提供 host.storage，看板仅在本页会话内保留");
       return;
     }
     try {
       const raw = await plugin.storage.get(STORE_KEY);
+      const v1Raw = await plugin.storage.get("chart-board:v1");
       lastPersistedSnapshot = JSON.stringify(raw);
-      if (raw && typeof raw === "object") {
-        boards = Array.isArray(raw.boards) ? raw.boards : [];
-        activeBoardId = typeof raw.activeBoardId === "string" ? raw.activeBoardId : "";
-      }
+      v2State = migrateToV2(raw, v1Raw);
     } catch (error) {
-      setStatus("读取面板失败：" + error.message);
+      setStatus("读取看板失败：" + error.message);
     }
   }
 
   async function saveState() {
     if (!plugin.capabilities || !plugin.capabilities.storage) return;
-    const payload = { boards, activeBoardId };
+    v2State.activeWorkspaceId = workspaceId || DEFAULT_WORKSPACE_ID; // Agent add_card 缺省落点 = 当前打开的看板库
     try {
-      await plugin.storage.set(STORE_KEY, payload);
-      lastPersistedSnapshot = JSON.stringify(payload);
+      await plugin.storage.set(STORE_KEY, v2State);
+      lastPersistedSnapshot = JSON.stringify(v2State);
     } catch (error) {
-      setStatus("保存面板失败：" + error.message);
+      setStatus("保存看板失败：" + error.message);
     }
   }
 
@@ -141,8 +216,8 @@ let lastPersistedSnapshot = "";
         const snapshot = JSON.stringify(raw);
         if (!raw || snapshot === lastPersistedSnapshot) return;
         lastPersistedSnapshot = snapshot;
-        boards = Array.isArray(raw.boards) ? raw.boards : [];
-        activeBoardId = (typeof raw.activeBoardId === "string" && raw.activeBoardId) || (boards[0] && boards[0].id) || "";
+        v2State = migrateToV2(raw, null); // 轮询仅在 v2 已存在后运行，无需再次迁移
+        syncBoardsFromWorkspace();
         renderAll();
         setStatus("已从 Agent/MCP 同步看板变更");
       } catch (error) {
@@ -151,6 +226,62 @@ let lastPersistedSnapshot = "";
     }, 2000);
   }
 
+
+  // ---------- 看板库上下文（ChatBoard 连接 = 独立看板库；其余上下文 = 默认看板库） ----------
+  function applyContext(nextContext) {
+    context = nextContext || {};
+    // 宿主 context 形状（实测）：ChatBoard 连接带 connectionType:"chart-board"、连接名在 connection.name；
+    // 真实数据库右键打开带 dbType/connectionId。两种插件上下文都按看板库处理。
+    connectionId = context.connectionId || "";
+    defaultDatabase = context.database || "";
+    contextIsPlugin =
+      context.connectionType === "chart-board" || context.dbType === "plugin" || context.dbType === "chart-board";
+    workspaceId = contextIsPlugin && connectionId ? connectionId : DEFAULT_WORKSPACE_ID;
+    const connName = (context.connection && context.connection.name) || context.name || "";
+    workspaceName = contextIsPlugin ? connName || workspaceId || DEFAULT_WORKSPACE_NAME : DEFAULT_WORKSPACE_NAME;
+    els.workspaceName.textContent = workspaceName;
+  }
+
+  /** 上下文切换到另一个看板库（或宿主改名）：ensure + 落盘激活状态（Agent add_card 落点跟随当前打开的库） */
+  async function syncWorkspaceOnContextChange() {
+    if (!v2State) return;
+    syncBoardsFromWorkspace();
+    await saveState();
+  }
+
+  async function refreshDatasourceOptions() {
+    if (!plugin.capabilities || !plugin.capabilities.connectionsApi) {
+      setStatus("当前宿主不支持连接枚举（host.connections:read），无法选择看板默认数据源");
+      return;
+    }
+    try {
+      const connections = await plugin.getConnections();
+      datasourceOptions = (connections || []).filter((conn) => (conn.dbType || conn.dialect || "") !== "plugin");
+    } catch (error) {
+      setStatus("读取连接列表失败：" + error.message);
+      return;
+    }
+    els.datasource.innerHTML = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "选择默认数据源…";
+    els.datasource.appendChild(placeholder);
+    for (const conn of datasourceOptions) {
+      const option = document.createElement("option");
+      option.value = conn.id;
+      option.textContent = conn.name + (conn.connected === false ? "（未连接）" : "");
+      els.datasource.appendChild(option);
+    }
+    const board = activeBoard();
+    els.datasource.value = (board && board.defaultConnectionId) || "";
+    els.datasource.classList.remove("hidden");
+  }
+
+  /** 卡片有效数据源链：卡片覆盖 → 看板默认 → 真实数据库上下文连接 */
+  function effectiveConnectionId(card) {
+    const board = activeBoard();
+    return (card && card.connectionId) || (board && board.defaultConnectionId) || (!contextIsPlugin ? connectionId : "");
+  }
   // ---------- 列分类与智能推断 ----------
   /** 按采样值把列分为数值/日期/文本，用于免配置图表选型 */
   function classify(result) {
@@ -436,9 +567,9 @@ let lastPersistedSnapshot = "";
   // ---------- 卡片数据获取 ----------
   async function fetchCardData(card) {
     if (card.demo) return DEMO_RESULT;
-    const cardConnectionId = card.connectionId || connectionId;
-    if (!cardConnectionId) throw new Error("卡片缺少连接：请从连接树右键 →「打开对话图表看板」");
     if (!plugin.capabilities || !plugin.capabilities.dataApi) throw new Error("当前宿主不支持 host.data:read");
+    const cardConnectionId = effectiveConnectionId(card);
+    if (!cardConnectionId) throw new Error("卡片缺少数据源：请设置看板默认数据源（顶部下拉）或在卡片中指定");
     return plugin.queryData({
       connectionId: cardConnectionId,
       database: card.database || defaultDatabase || undefined,
@@ -469,7 +600,9 @@ let lastPersistedSnapshot = "";
     try {
       const data = await fetchCardData(card);
       const cls = classify(data);
-      const spec = resolveSpec(card.spec, cls) || inferSpec(data, cls);
+      const resolved = resolveSpec(card.spec, cls);
+      const inferred = resolved || inferSpec(data, cls); // inferSpec 返回列名形式
+      const spec = resolved || (inferred ? resolveSpec(inferred, cls) : null);
       if (!spec) throw new Error("结果中没有可绘制的数值列");
       const option = buildOption(data, spec);
       const warnings = option._warnings || [];
@@ -567,7 +700,7 @@ let lastPersistedSnapshot = "";
   }
 
   function renderAll() {
-    // 面板下拉
+    // 看板下拉
     els.boardSelect.innerHTML = "";
     for (const board of boards) {
       const option = document.createElement("option");
@@ -577,13 +710,17 @@ let lastPersistedSnapshot = "";
       els.boardSelect.appendChild(option);
     }
 
-    // 连接横幅
-    if (!connectionId) {
+    // 数据源横幅（新建卡片将无数据可取时提示）
+    const boardDefault = (activeBoard() && activeBoard().defaultConnectionId) || "";
+    if (!boardDefault && (contextIsPlugin || !connectionId)) {
       els.banner.classList.remove("hidden");
-      els.banner.textContent = "当前未绑定连接：请从左侧连接树右键 →「打开对话图表看板」后再建数据卡片；示例卡片不受影响。";
+      els.banner.textContent = contextIsPlugin
+        ? "当前看板未设置默认数据源：请在顶部「默认数据源」下拉选择一个数据库连接后再建数据卡片；示例卡片不受影响。"
+        : "当前未绑定连接：请从左侧连接树右键 →「打开对话图表看板」后再建数据卡片；示例卡片不受影响。";
     } else {
       els.banner.classList.add("hidden");
     }
+    els.datasource.value = boardDefault; // 与看板默认数据源保持同步（轮询替换 boards 后）
 
     // 卡片区
     els.cards.innerHTML = "";
@@ -593,7 +730,7 @@ let lastPersistedSnapshot = "";
     els.empty.classList.toggle("hidden", cards.length > 0);
     els.cards.classList.toggle("hidden", cards.length === 0);
     if (cards.length === 0) {
-      els.emptyTitle.textContent = "这个面板还没有卡片";
+      els.emptyTitle.textContent = "这个看板还没有卡片";
       els.emptyHint.textContent =
         "点击下方「+ 添加卡片」写一条只读 SQL，智能推断会自动选择图表类型；也可以先「添加示例卡片」看看效果。";
     }
@@ -702,6 +839,18 @@ let lastPersistedSnapshot = "";
     els.fSql.value = card ? card.sql : "";
     els.fDatabase.value = card ? card.database || "" : defaultDatabase || "";
     els.fDatabase.placeholder = defaultDatabase || "默认使用连接当前库";
+    els.fConnection.innerHTML = "";
+    const followOption = document.createElement("option");
+    followOption.value = "";
+    followOption.textContent = "（跟随看板默认）";
+    els.fConnection.appendChild(followOption);
+    for (const conn of datasourceOptions) {
+      const option = document.createElement("option");
+      option.value = conn.id;
+      option.textContent = conn.name + (conn.connected === false ? "（未连接）" : "");
+      els.fConnection.appendChild(option);
+    }
+    els.fConnection.value = card ? card.connectionId || "" : "";
     els.specSection.classList.add("hidden");
     els.previewWrap.classList.remove("show");
     els.dlgHint.textContent = "";
@@ -719,15 +868,16 @@ let lastPersistedSnapshot = "";
       els.dlgHint.textContent = "当前宿主不支持 host.data:read（capabilities.dataApi=false）。";
       return;
     }
-    if (!connectionId) {
-      els.dlgHint.textContent = "缺少连接：请从连接树右键 →「打开对话图表看板」。";
+    const queryConnectionId = effectiveConnectionId(null);
+    if (!queryConnectionId) {
+      els.dlgHint.textContent = "请先设置看板默认数据源，或在卡片中指定数据源。";
       return;
     }
     els.btnQuery.disabled = true;
     els.dlgHint.textContent = "查询中…（首次会对该连接弹出授权确认）";
     try {
       const data = await plugin.queryData({
-        connectionId,
+        connectionId: queryConnectionId,
         database: els.fDatabase.value.trim() || defaultDatabase || undefined,
         sql,
         maxRows: MAX_ROWS,
@@ -767,7 +917,7 @@ let lastPersistedSnapshot = "";
       return;
     }
     const title = els.fTitle.value.trim() || "未命名卡片";
-    const patch = { title, sql, database: els.fDatabase.value.trim(), connectionId, spec };
+    const patch = { title, sql, database: els.fDatabase.value.trim(), connectionId: els.fConnection.value, spec };
     if (dialogState.editingId) {
       const card = board.cards.find((item) => item.id === dialogState.editingId);
       if (card) Object.assign(card, patch);
@@ -779,10 +929,10 @@ let lastPersistedSnapshot = "";
     renderAll();
   }
 
-  // ---------- 面板操作 ----------
+  // ---------- 看板操作 ----------
   async function createBoard() {
-    const name = "面板 " + (boards.length + 1);
-    const board = { id: uid(), name, cards: [] };
+    const name = "看板 " + (boards.length + 1);
+    const board = { id: uid(), name, defaultConnectionId: "", cards: [] };
     boards.push(board);
     activeBoardId = board.id;
     await saveState();
@@ -798,18 +948,26 @@ let lastPersistedSnapshot = "";
       els.deleteBoard.textContent = "确认删除「" + board.name + "」？";
       setTimeout(() => {
         deletePending = false;
-        els.deleteBoard.textContent = "删除面板";
+        els.deleteBoard.textContent = "删除看板";
       }, 4000);
       return;
     }
     deletePending = false;
-    els.deleteBoard.textContent = "删除面板";
+    els.deleteBoard.textContent = "删除看板";
     for (const card of board.cards) disposeChart(card.id);
     boards = boards.filter((item) => item.id !== board.id);
-    if (boards.length === 0) boards.push({ id: uid(), name: "我的面板", cards: [] });
+    if (boards.length === 0) boards.push({ id: uid(), name: "我的看板", defaultConnectionId: "", cards: [] });
     activeBoardId = boards[0].id;
     await saveState();
     renderAll();
+  }
+
+  let renameMode = false;
+  function exitRenameMode() {
+    renameMode = false;
+    els.boardRenameInput.classList.add("hidden");
+    els.boardSelect.classList.remove("hidden");
+    els.renameBoard.textContent = "重命名";
   }
 
   function bindEvents() {
@@ -818,8 +976,46 @@ let lastPersistedSnapshot = "";
       await saveState();
       renderAll();
     });
+    els.datasource.addEventListener("change", async () => {
+      const board = activeBoard();
+      if (!board) return;
+      board.defaultConnectionId = els.datasource.value; // 卡片缺省跟随看板默认数据源
+      await saveState();
+      renderAll();
+    });
     els.newBoard.addEventListener("click", createBoard);
     els.deleteBoard.addEventListener("click", deleteBoard);
+    els.renameBoard.addEventListener("click", async () => {
+      if (!renameMode) {
+        const board = activeBoard();
+        if (!board) return;
+        renameMode = true;
+        els.boardSelect.classList.add("hidden");
+        els.boardRenameInput.classList.remove("hidden");
+        els.boardRenameInput.value = board.name;
+        els.renameBoard.textContent = "保存";
+        els.boardRenameInput.focus();
+        els.boardRenameInput.select();
+        return;
+      }
+      const board = activeBoard();
+      const name = els.boardRenameInput.value.trim();
+      exitRenameMode();
+      if (board && name && name !== board.name) {
+        board.name = name;
+        await saveState();
+      }
+      renderAll();
+    });
+    els.boardRenameInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        els.renameBoard.click();
+      } else if (event.key === "Escape") {
+        exitRenameMode();
+        renderAll();
+      }
+    });
     els.addCard.addEventListener("click", () => openDialog(null));
     els.addDemo.addEventListener("click", async () => {
       const board = activeBoard();
@@ -862,28 +1058,156 @@ let lastPersistedSnapshot = "";
     } catch {
       context = {};
     }
-    connectionId = context.connectionId || "";
-    defaultDatabase = context.database || "";
+    if (plugin.contributionId === "com.dnl.dbx-chart-board.result-view") {
+      await initResultView(); // result-view 贡献入口：不装配看板工作台
+      return;
+    }
+    applyContext(context);
     await loadState();
-    if (boards.length === 0) {
-      boards.push({ id: uid(), name: "我的面板", cards: [] });
-    }
-    if (!boards.some((board) => board.id === activeBoardId)) {
-      activeBoardId = boards[0].id;
-    }
+    syncBoardsFromWorkspace();
+    await saveState(); // 迁移结果/激活看板库/首板补齐落盘
+    plugin.storage.delete("chart-board:datasource").catch(() => {}); // 0.2.x 旧「记住的数据源」键清理（fire-and-forget）
     bindEvents();
     renderAll();
+    await refreshDatasourceOptions();
     startPolling();
     if (typeof plugin.onContext === "function") {
       plugin.onContext((nextContext) => {
-        const nextConnection = nextContext && nextContext.connectionId ? nextContext.connectionId : "";
-        if (nextConnection === connectionId) return;
-        connectionId = nextConnection;
-        defaultDatabase = (nextContext && nextContext.database) || "";
+        const next = nextContext || {};
+        const nextKey = [next.connectionId || "", next.database || "", next.dbType || "", next.name || ""].join("|");
+        const currentKey = [context.connectionId || "", context.database || "", context.dbType || "", context.name || ""].join("|");
+        if (nextKey === currentKey) return;
+        applyContext(next);
+        syncWorkspaceOnContextChange();
+        refreshDatasourceOptions();
         renderAll();
       });
     }
   }
 
+
+  // ---------- result-view：查询结果一键添加为看板卡片（严格同源） ----------
+  /** 只列「看板默认数据源 = 结果连接」的看板；不 ensure、不创建看板、不动激活状态 */
+  function collectMatchingBoards(sourceConnectionId) {
+    const matches = [];
+    const workspaces = v2State && v2State.workspaces && typeof v2State.workspaces === "object" ? v2State.workspaces : {};
+    for (const [wsId, ws] of Object.entries(workspaces)) {
+      if (!ws || !Array.isArray(ws.boards)) continue;
+      const matched = ws.boards.filter((board) => board && board.defaultConnectionId === sourceConnectionId);
+      if (matched.length > 0) matches.push({ wsId, ws, boards: matched });
+    }
+    return matches;
+  }
+
+  async function initResultView() {
+    for (const selector of [".topbar", "#banner", "#cards", "#empty", ".footer"]) {
+      const el = document.querySelector(selector);
+      if (el) el.classList.add("hidden"); // 只保留本工具界面
+    }
+    els.resultView.classList.remove("hidden");
+    const result = context.result || {};
+    const sql = result.sql || context.sql || "";
+    const sourceConnectionId = result.connectionId || context.connectionId || "";
+    const database = result.database || context.database || "";
+    els.rvSql.textContent = String(sql).replace(/\s+/g, " ").trim() || "（无 SQL）";
+    els.rvSql.title = sql;
+    els.rvTitle.value = String(sql || "").replace(/\s+/g, " ").trim().slice(0, 40) || "查询图表";
+
+    let spec = null;
+    let previewSpec = null;
+    try {
+      const cls = classify(result);
+      spec = inferSpec(result, cls); // 列名形式，写入卡片
+      previewSpec = spec ? resolveSpec(spec, cls) : null; // 索引形式，buildOption 需要
+    } catch (error) {
+      spec = null;
+    }
+    if (spec && previewSpec) {
+      try {
+        const previewChart = echarts.init(els.rvPreview, null, { renderer: "canvas" });
+        previewChart.setOption(buildOption(result, previewSpec));
+        window.addEventListener("resize", () => previewChart.resize());
+      } catch (error) {
+        els.rvStatus.textContent = "预览失败：" + error.message;
+        els.rvAdd.disabled = true;
+        return;
+      }
+    } else {
+      els.rvStatus.textContent = "当前结果没有可绘制的数值列，无法生成图表。";
+      els.rvAdd.disabled = true;
+      return;
+    }
+
+    if (!plugin.capabilities || !plugin.capabilities.storage) {
+      els.rvStatus.textContent = "当前宿主不提供 host.storage，无法写入看板。";
+      els.rvAdd.disabled = true;
+      return;
+    }
+    try {
+      const raw = await plugin.storage.get(STORE_KEY);
+      const v1Raw = await plugin.storage.get("chart-board:v1");
+      v2State = migrateToV2(raw, v1Raw);
+    } catch (error) {
+      els.rvStatus.textContent = "读取看板数据失败：" + error.message;
+      els.rvAdd.disabled = true;
+      return;
+    }
+    const matches = collectMatchingBoards(sourceConnectionId);
+    if (matches.length === 0) {
+      els.rvStatus.textContent = "当前查询连接没有默认数据源匹配的看板：请先在目标看板库顶部把默认数据源设为该连接。";
+      els.rvAdd.disabled = true;
+      return;
+    }
+    const activeId = typeof v2State.activeWorkspaceId === "string" ? v2State.activeWorkspaceId : "";
+    const selected = matches.find((match) => match.wsId === activeId) || matches[0];
+    els.rvWorkspace.innerHTML = "";
+    for (const match of matches) {
+      const option = document.createElement("option");
+      option.value = match.wsId;
+      option.textContent = match.ws.name || match.wsId;
+      els.rvWorkspace.appendChild(option);
+    }
+    els.rvWorkspace.value = selected.wsId;
+    const fillBoards = () => {
+      const target = matches.find((match) => match.wsId === els.rvWorkspace.value) || matches[0];
+      els.rvBoard.innerHTML = "";
+      for (const board of target.boards) {
+        const option = document.createElement("option");
+        option.value = board.id;
+        option.textContent = board.name;
+        els.rvBoard.appendChild(option);
+      }
+      const preferred = target.boards.find((board) => board.id === target.ws.activeBoardId) || target.boards[0];
+      els.rvBoard.value = preferred.id;
+    };
+    fillBoards();
+    els.rvWorkspace.addEventListener("change", fillBoards);
+    els.rvAdd.addEventListener("click", async () => {
+      const target = matches.find((match) => match.wsId === els.rvWorkspace.value) || matches[0];
+      const board = target.boards.find((item) => item.id === els.rvBoard.value) || target.boards[0];
+      if (els.rvAdd.disabled) return;
+      els.rvAdd.disabled = true;
+      if (!Array.isArray(board.cards)) board.cards = [];
+      board.cards.push({
+        id: uid(),
+        title: els.rvTitle.value.trim() || "查询图表",
+        sql,
+        database,
+        connectionId: sourceConnectionId, // 固定绑定结果连接：与看板默认数据源严格同源
+        spec,
+        createdBy: "result-view",
+      });
+      try {
+        // 只写 boards；activeWorkspaceId / activeBoardId 归看板工作台所有，此处不动
+        await plugin.storage.set(STORE_KEY, v2State);
+      } catch (error) {
+        board.cards.pop();
+        els.rvAdd.disabled = false;
+        els.rvStatus.textContent = "保存失败：" + error.message;
+        return;
+      }
+      els.rvStatus.textContent = `已添加到「${target.ws.name || target.wsId} / ${board.name}」，打开对应看板约 2 秒内自动出现。`;
+    });
+  }
   init().catch((error) => setStatus("初始化失败：" + error.message));
 })();

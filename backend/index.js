@@ -10,8 +10,10 @@ const os = require("node:os");
 const readline = require("node:readline");
 
 const PLUGIN_ID = "com.dnl.dbx-chart-board";
-const PLUGIN_VERSION = "0.1.0";
-const STORE_KEY = "chart-board:v1";
+const PLUGIN_VERSION = "0.2.0";
+const STORE_KEY = "chart-board:v2";
+const DEFAULT_WORKSPACE_ID = "default";
+const DEFAULT_WORKSPACE_NAME = "默认看板库";
 const DATA_DIR = process.env.DBX_PLUGIN_DATA_DIR || path.join(os.homedir(), ".dbx-dev", "chart-board-backend");
 const STORAGE_FILE = path.join(DATA_DIR, "ui-storage.json");
 const CHART_TYPES = new Set(["bar", "line", "area", "pie", "scatter"]);
@@ -40,31 +42,51 @@ function writeStore(store) {
   fs.renameSync(temp, STORAGE_FILE);
 }
 
-/** 本地调试配置：Agent 未指定连接时，卡片默认绑定到该连接（written by scripts/grant_local.py）。 */
-function defaultConnectionId() {
-  try {
-    const config = JSON.parse(fs.readFileSync(path.join(DATA_DIR, "chart-board-config.json"), "utf8"));
-    return typeof config.defaultConnectionId === "string" ? config.defaultConnectionId : "";
-  } catch {
-    return "";
+/**
+ * 读取/补齐 v2 工作区状态（UI 与 sidecar 各自实现同一契约）：
+ * 首次发现「无 v2、有 v1」时原地构建 v2 迁移；v1 key 原样保留不删（插件回滚时旧版本仍可读）。
+ * 返回该看板库对象引用（boards 为空时补首板，board 缺 defaultConnectionId 时懒补空串）。
+ */
+function ensureWorkspace(store, workspaceId) {
+  let v2 = store[STORE_KEY];
+  if (!v2 || typeof v2 !== "object" || Array.isArray(v2) || !v2.workspaces || typeof v2.workspaces !== "object") {
+    const v1 = store["chart-board:v1"];
+    const boards = v1 && Array.isArray(v1.boards) ? v1.boards.filter((board) => board && typeof board === "object") : [];
+    const activeBoardId =
+      v1 && typeof v1.activeBoardId === "string" && boards.some((board) => board.id === v1.activeBoardId)
+        ? v1.activeBoardId
+        : boards[0]
+          ? boards[0].id
+          : "";
+    v2 = { activeWorkspaceId: DEFAULT_WORKSPACE_ID, workspaces: {} };
+    v2.workspaces[DEFAULT_WORKSPACE_ID] = { name: DEFAULT_WORKSPACE_NAME, activeBoardId, boards };
+    store[STORE_KEY] = v2;
   }
+  const id = typeof workspaceId === "string" && workspaceId ? workspaceId : DEFAULT_WORKSPACE_ID;
+  let workspace = v2.workspaces[id];
+  if (!workspace || typeof workspace !== "object") {
+    // sidecar 不知道连接名：非 default 库名先用 id 占位，UI 打开该看板库时会用连接名覆盖
+    workspace = { name: id === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_NAME : id, activeBoardId: "", boards: [] };
+    v2.workspaces[id] = workspace;
+  }
+  if (typeof workspace.activeBoardId !== "string") workspace.activeBoardId = "";
+  if (!Array.isArray(workspace.boards)) workspace.boards = [];
+  if (workspace.boards.length === 0) {
+    workspace.boards.push({ id: uid(), name: "我的看板", defaultConnectionId: "", cards: [] });
+  }
+  for (const board of workspace.boards) {
+    if (typeof board.defaultConnectionId !== "string") board.defaultConnectionId = ""; // v1 迁移数据懒补
+  }
+  return workspace;
 }
 
-function loadBoards(store) {
-  const value = store[STORE_KEY];
-  const boards = value && Array.isArray(value.boards) && value.boards.length
-    ? value.boards
-    : [{ id: "default", name: "我的面板", cards: [] }];
-  const activeBoardId = value && typeof value.activeBoardId === "string" && boards.some((b) => b.id === value.activeBoardId)
-    ? value.activeBoardId
-    : boards[0].id;
-  return { boards, activeBoardId };
+/** 当前激活看板库 id；缺失时回落 default。 */
+function activeWorkspaceIdOf(v2) {
+  return v2 && typeof v2.activeWorkspaceId === "string" && v2.activeWorkspaceId ? v2.activeWorkspaceId : DEFAULT_WORKSPACE_ID;
 }
 
-function saveBoards(store, boards, activeBoardId) {
-  store[STORE_KEY] = { boards, activeBoardId };
+function saveBoards(store) {
   writeStore(store);
-  return { boards, activeBoardId };
 }
 
 function uid() {
@@ -150,19 +172,21 @@ function toolResult(text, isError = false) {
 const TOOLS = [
   {
     name: "list_boards",
-    description: "列出对话图表看板中已有的面板和卡片；用于确认当前看板状态。",
+    description: "列出当前激活看板库中的看板和卡片，以及全部看板库清单；用于确认当前看板状态。",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true },
   },
   {
     name: "add_card",
     description:
-      "向 DBX 对话图表看板添加一张数据卡片。先通过 dbx_execute_query 查询数据，再按数据形状给出 spec：日期维度→line，文本维度→bar，两个数值列→scatter，占比→pie。卡片刷新时使用工作台当前连接。",
+      "向 DBX 对话图表看板添加一张数据卡片。先通过 dbx_execute_query 查询数据，再按数据形状给出 spec：日期维度→line，文本维度→bar，两个数值列→scatter，占比→pie。卡片缺省跟随看板默认数据源，可用 connectionId 覆盖。",
     inputSchema: {
       type: "object",
       properties: {
+        workspaceId: { type: "string", description: "目标看板库（ChatBoard 连接 id），缺省为当前激活看板库" },
         database: { type: "string", description: "可选：数据库名，留空用连接默认库" },
-        boardId: { type: "string", description: "可选：目标面板 ID，默认当前激活面板" },
+        boardId: { type: "string", description: "可选：目标看板 ID，默认当前激活看板" },
+        connectionId: { type: "string", description: "可选：覆盖卡片数据源连接；缺省跟随看板默认数据源" },
         title: { type: "string", description: "卡片标题" },
         sql: { type: "string", description: "只读 SELECT 语句，卡片刷新时由 DBX 执行" },
         spec: {
@@ -196,10 +220,27 @@ const TOOLS = [
 
 function callTool(tool, args = {}) {
   const store = readStore();
-  const state = loadBoards(store);
 
   if (tool === "list_boards") {
-    return toolResult(JSON.stringify({ activeBoardId: state.activeBoardId, boards: state.boards }, null, 2));
+    const workspaceId = activeWorkspaceIdOf(store[STORE_KEY]);
+    const workspace = ensureWorkspace(store, workspaceId); // 只读工具：迁移与 ensure 仅改内存，不落盘
+    const workspaces = Object.entries(store[STORE_KEY].workspaces).map(([id, ws]) => ({
+      id,
+      name: (ws && ws.name) || id,
+    }));
+    return toolResult(
+      JSON.stringify(
+        {
+          workspaceId,
+          workspaceName: workspace.name,
+          activeBoardId: workspace.activeBoardId,
+          boards: workspace.boards,
+          workspaces,
+        },
+        null,
+        2
+      )
+    );
   }
 
   if (tool === "add_card") {
@@ -213,32 +254,46 @@ function callTool(tool, args = {}) {
     if (spec.type === "pie" && (spec.dimension.length !== 1 || spec.metrics.length !== 1)) {
       throw new Error("饼图需要一个维度列和一个指标列");
     }
-    const boardId = typeof args.boardId === "string" && args.boardId ? args.boardId : state.activeBoardId;
-    let board = state.boards.find((b) => b.id === boardId);
+    const targetWorkspaceId =
+      typeof args.workspaceId === "string" && args.workspaceId
+        ? args.workspaceId
+        : activeWorkspaceIdOf(store[STORE_KEY]);
+    const workspace = ensureWorkspace(store, targetWorkspaceId);
+    const requestedBoardId = typeof args.boardId === "string" && args.boardId ? args.boardId : "";
+    let board = requestedBoardId ? workspace.boards.find((item) => item.id === requestedBoardId) : null;
     if (!board) {
-      board = { id: boardId, name: "Agent 面板", cards: [] };
-      state.boards.push(board);
+      if (requestedBoardId) {
+        board = { id: requestedBoardId, name: "Agent 看板", cards: [] };
+        workspace.boards.push(board);
+      } else {
+        // 未指定看板：激活看板 → 首板（ensureWorkspace 已保证 boards 非空）
+        board = workspace.boards.find((item) => item.id === workspace.activeBoardId) || workspace.boards[0];
+      }
     }
+    if (!Array.isArray(board.cards)) board.cards = [];
     const card = {
       id: uid(),
       title,
       sql,
       database: typeof args.database === "string" ? args.database : "",
-      connectionId: (typeof args.connectionId === "string" ? args.connectionId : "") || defaultConnectionId(),
+      connectionId: typeof args.connectionId === "string" ? args.connectionId : "", // 空串 = 跟随看板默认数据源
       spec,
       createdBy: "agent",
     };
     board.cards.push(card);
-    saveBoards(store, state.boards, board.id);
+    workspace.activeBoardId = board.id;
+    saveBoards(store);
     return toolResult(
       JSON.stringify(
         {
           ok: true,
+          workspaceId: targetWorkspaceId,
+          workspaceName: workspace.name,
           boardId: board.id,
           boardName: board.name,
           cardId: card.id,
           title: card.title,
-          message: "卡片已写入对话图表看板；打开 DBX 工作台将自动刷新（约 2 秒）。",
+          message: "卡片已写入看板「" + board.name + "」；打开对应看板约 2 秒内自动刷新。",
         },
         null,
         2
@@ -249,14 +304,19 @@ function callTool(tool, args = {}) {
   if (tool === "remove_card") {
     const cardId = String(args.cardId || "");
     if (!cardId) throw new Error("cardId 不能为空");
+    ensureWorkspace(store, activeWorkspaceIdOf(store[STORE_KEY])); // 先触发 v1→v2 迁移，再遍历全部看板库
     let removed = false;
-    for (const board of state.boards) {
-      const before = board.cards.length;
-      board.cards = board.cards.filter((card) => card.id !== cardId);
-      if (board.cards.length !== before) removed = true;
+    for (const workspace of Object.values(store[STORE_KEY].workspaces)) {
+      if (!workspace || !Array.isArray(workspace.boards)) continue;
+      for (const board of workspace.boards) {
+        if (!board || !Array.isArray(board.cards)) continue;
+        const before = board.cards.length;
+        board.cards = board.cards.filter((item) => item.id !== cardId);
+        if (board.cards.length !== before) removed = true;
+      }
     }
     if (!removed) throw new Error(`未找到卡片: ${cardId}`);
-    saveBoards(store, state.boards, state.activeBoardId);
+    saveBoards(store);
     return toolResult(JSON.stringify({ ok: true, cardId }, null, 2));
   }
 
@@ -285,9 +345,27 @@ rl.on("line", (line) => {
       if (plugin.id && plugin.id !== PLUGIN_ID) throw new Error(`backend identity mismatch: ${plugin.id}`);
       send(id, {
         protocolVersion: 1,
-        capabilities: [],
+        capabilities: ["connections"],
         plugin: { id: PLUGIN_ID, version: PLUGIN_VERSION },
       });
+      return;
+    }
+    // 连接提供者生命周期：ChatBoard 连接是本地看板工作区，无网络端点，
+    // test/connect/disconnect 均直接成功（幂等，不做真实拨号）。
+    if (method === "connection/test") {
+      send(id, { success: true, message: "ChatBoard 看板工作区就绪。" });
+      return;
+    }
+    if (method === "connection/connect") {
+      const connectionId = params && params.connection && params.connection.id;
+      if (!connectionId) throw new Error("缺少 connection.id");
+      send(id, { success: true });
+      return;
+    }
+    if (method === "connection/disconnect") {
+      const connectionId = params && params.connection && params.connection.id;
+      if (!connectionId) throw new Error("缺少 connection.id");
+      send(id, { success: true });
       return;
     }
     if (method === "mcp/tools") {

@@ -1,4 +1,4 @@
-# Release v0.1.0 — ChatBoard
+# Release v0.2.0 — ChatBoard
 
 ChatBoard turns SQL query results into a persistent, conversation-driven dashboard inside DBX: tell an agent what you want and it adds the chart card for you.
 
@@ -13,12 +13,22 @@ ChatBoard turns SQL query results into a persistent, conversation-driven dashboa
   shape, and call `add_card` — the card appears in an open workbench within ~2 seconds.
 - **Safety**: read-only `host.data:read` queries with per-connection consent; SQL shown on
   every card; row/point/category caps; cards persist via `host.storage` (no result data cached).
+- **Connection-provider entry**: ChatBoard shows up in the New Connection dialog (plugin
+  category). A created board-workspace connection lives in the connection tree and opens
+  straight into the board; the workbench binds a real database via a datasource picker
+  (`host.connections:read`) when opened from a ChatBoard connection.
 - **Result-view entry**: right-click a connection → Open ChatBoard.
+- **Cross-platform builds**: per-platform packages for Windows x64, macOS Apple Silicon
+  (`darwin-arm64`), and Linux x64, each with the in-package manifest rewritten to its
+  platform sidecar path. A tag-triggered GitHub Actions matrix compiles the bun sidecar
+  on each OS, packages the `.dbxp`, and uploads the artifacts plus a merged
+  `release-candidates.json` to the GitHub Release.
 
 ## Candidate artifacts (unsigned, for store review)
 
-See `release-candidates.json`. Only a `windows-x64` native candidate is provided; the
-sidecar is compiled with bun and cannot be cross-built from source without the target toolchain.
+See `release-candidates.json`. Platform targets: `windows-x64`, `darwin-arm64`, `linux-x64`;
+the sidecar is compiled with bun and cannot be cross-built from source without the target
+toolchain, so each candidate is built on its own OS by CI.
 
 The DBX Store signing workflow produces the final signed `.dbxp` and catalog entry; no
 `signature.json` or `signingKeyId` is included in this release.

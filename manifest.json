@@ -3,11 +3,11 @@
   "manifest_version": 1,
   "id": "com.dnl.dbx-chart-board",
   "name": "ChatBoard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "dnl",
   "description": "AI-friendly dashboard: turn query results into charts by talking to an agent via MCP tools.",
   "icon": "assets/plugin.svg",
-  "permissions": ["host.data:read", "host.storage"],
+  "permissions": ["host.connections:read", "host.data:read", "host.storage"],
   "engines": {
     "dbx": ">=0.5.68",
     "host_api": "1"
@@ -52,6 +52,34 @@
         "add_card": { "access": "write", "toolset": "chart-board" },
         "remove_card": { "access": "write", "toolset": "chart-board" }
       }
+    },
+    {
+      "type": "connection-provider",
+      "id": "com.dnl.dbx-chart-board.conn",
+      "label": "ChatBoard",
+      "icon": "assets/plugin.svg",
+      "database_type": "chart-board",
+      "description": "Create a ChatBoard board workspace shown in the connection tree.",
+      "fields": [
+        {
+          "key": "display_name",
+          "label": "连接名称",
+          "type": "text",
+          "binding": "name",
+          "required": true,
+          "default": "ChatBoard 看板",
+          "description": "显示在连接树中的名称。"
+        }
+      ],
+      "workbench": "com.dnl.dbx-chart-board.workbench",
+      "capabilities": ["test", "connect", "disconnect"]
+    },
+    {
+      "type": "result-view",
+      "id": "com.dnl.dbx-chart-board.result-view",
+      "label": "添加到看板",
+      "description": "把查询结果按智能推断的图表规格直接添加为 ChatBoard 看板卡片。",
+      "icon": "assets/plugin.svg"
     }
   ],
   "localizations": {
@@ -61,10 +89,24 @@
       "contributions": {
         "com.dnl.dbx-chart-board.workbench": {
           "label": "对话图表看板",
-          "description": "对 Agent 说一句话，把查询结果变成可保存的图表面板。"
+          "description": "对 Agent 说一句话，把查询结果变成可保存的图表看板。"
         },
         "com.dnl.dbx-chart-board.open": {
           "label": "打开对话图表看板"
+        },
+        "com.dnl.dbx-chart-board.result-view": {
+          "label": "添加到看板",
+          "description": "把查询结果按智能推断的图表规格直接添加为看板卡片。"
+        },
+        "com.dnl.dbx-chart-board.conn": {
+          "label": "对话图表看板",
+          "description": "创建一个 ChatBoard 看板工作区连接，出现在连接树中，打开即进入看板工作台。",
+          "fields": {
+            "display_name": {
+              "label": "连接名称",
+              "description": "显示在连接树中的名称。"
+            }
+          }
         },
         "com.dnl.dbx-chart-board.mcp": {
           "label": "对话图表看板工具"
