@@ -8,8 +8,10 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 
-$machine = (Get-CimInstance Win32_Processor).Architecture
-if ($Target -eq "windows-arm64") { $arch = "ARM64" } else { $arch = "64-bit" }
+# Win32_Processor.Architecture 为 CIM 枚举值（0=x86 5=ARM64 9=x64），需映射为字符串
+$cimArch = (Get-CimInstance Win32_Processor).Architecture
+$machine = switch ($cimArch) { 9 { "x64" } 5 { "arm64" } 0 { "x86" } default { "$cimArch" } }
+if ($Target -eq "windows-arm64") { $arch = "arm64" } else { $arch = "x64" }
 if ($machine -ne $arch) {
   Write-Error "本机架构（$machine）与目标（$Target）不一致：bun --compile 不支持交叉编译"
 }
