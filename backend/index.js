@@ -13,7 +13,7 @@ const PLUGIN_ID = "com.dnl.dbx-chart-board";
 const PLUGIN_VERSION = "0.2.0";
 const STORE_KEY = "chart-board:v2";
 const DEFAULT_WORKSPACE_ID = "default";
-const DEFAULT_WORKSPACE_NAME = "默认看板库";
+const DEFAULT_WORKSPACE_NAME = "本地看板库";
 const DATA_DIR = process.env.DBX_PLUGIN_DATA_DIR || path.join(os.homedir(), ".dbx-dev", "chart-board-backend");
 const STORAGE_FILE = path.join(DATA_DIR, "ui-storage.json");
 const CHART_TYPES = new Set(["bar", "line", "area", "pie", "scatter"]);
@@ -69,6 +69,7 @@ function ensureWorkspace(store, workspaceId) {
     workspace = { name: id === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_NAME : id, activeBoardId: "", boards: [] };
     v2.workspaces[id] = workspace;
   }
+  if (id === DEFAULT_WORKSPACE_ID && workspace.name === "默认看板库") workspace.name = DEFAULT_WORKSPACE_NAME; // 存量 default 库改名（UI 打开时同步）
   if (typeof workspace.activeBoardId !== "string") workspace.activeBoardId = "";
   if (!Array.isArray(workspace.boards)) workspace.boards = [];
   if (workspace.boards.length === 0) {
@@ -183,7 +184,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        workspaceId: { type: "string", description: "目标看板库（ChatBoard 连接 id），缺省为当前激活看板库" },
+        workspaceId: { type: "string", description: "目标看板库（连接 id），缺省为当前激活看板库" },
         database: { type: "string", description: "可选：数据库名，留空用连接默认库" },
         boardId: { type: "string", description: "可选：目标看板 ID，默认当前激活看板" },
         connectionId: { type: "string", description: "可选：覆盖卡片数据源连接；缺省跟随看板默认数据源" },

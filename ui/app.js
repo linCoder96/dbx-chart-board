@@ -8,7 +8,7 @@
   const plugin = window.dbxPlugin;
   const STORE_KEY = "chart-board:v2";
   const DEFAULT_WORKSPACE_ID = "default"; // 与 backend 同值字面量
-  const DEFAULT_WORKSPACE_NAME = "默认看板库";
+  const DEFAULT_WORKSPACE_NAME = "本地看板库";
   // 与 DBX 内置 AI 图表协议对齐的护栏数值（防止大结果集拖垮 WebView）
   const MAX_ROWS = 2000;
   const MAX_POINTS = 5000;
@@ -227,7 +227,7 @@
   }
 
 
-  // ---------- 看板库上下文（ChatBoard 连接 = 独立看板库；其余上下文 = 默认看板库） ----------
+  // ---------- 看板库上下文（任何携带连接 id 的上下文 = 该连接的看板库；无连接上下文 = 本地兜底库） ----------
   function applyContext(nextContext) {
     context = nextContext || {};
     // 宿主 context 形状（实测）：ChatBoard 连接带 connectionType:"chart-board"、连接名在 connection.name；
@@ -236,9 +236,9 @@
     defaultDatabase = context.database || "";
     contextIsPlugin =
       context.connectionType === "chart-board" || context.dbType === "plugin" || context.dbType === "chart-board";
-    workspaceId = contextIsPlugin && connectionId ? connectionId : DEFAULT_WORKSPACE_ID;
+    workspaceId = connectionId ? connectionId : DEFAULT_WORKSPACE_ID;
     const connName = (context.connection && context.connection.name) || context.name || "";
-    workspaceName = contextIsPlugin ? connName || workspaceId || DEFAULT_WORKSPACE_NAME : DEFAULT_WORKSPACE_NAME;
+    workspaceName = connName || (connectionId ? connectionId : DEFAULT_WORKSPACE_NAME);
     els.workspaceName.textContent = workspaceName;
   }
 
@@ -281,6 +281,14 @@
   function effectiveConnectionId(card) {
     const board = activeBoard();
     return (card && card.connectionId) || (board && board.defaultConnectionId) || (!contextIsPlugin ? connectionId : "");
+  }
+  /** 宿主查询错误 → 可执行指引：host.data:read 只允许在「已打开的连接」上查询，DBX 不会替插件自动打开连接 */
+  function describeQueryError(error, connectionId) {
+    const message = error && error.message ? String(error.message) : String(error);
+    if (!/Connection is not open/i.test(message)) return message;
+    const conn = datasourceOptions.find((item) => item.id === connectionId);
+    const name = (conn && (conn.name || conn.id)) || connectionId || "该连接";
+    return `连接「${name}」未打开：DBX 只允许在已打开的连接上查询，且不会自动替插件打开连接。请先点「取消」关闭本窗口，回到左侧连接树双击打开该连接，再重新「查询并智能生成」。`;
   }
   // ---------- 列分类与智能推断 ----------
   /** 按采样值把列分为数值/日期/文本，用于免配置图表选型 */
@@ -564,18 +572,57 @@
     };
   }
 
+  // ---------- 查询并发闸（宿主 pluginHostBridge 限 4 个在飞 queryData，插件侧信号量排队避免触顶） ----------
+  const QUERY_CONCURRENCY = 4;
+  let activeQueryCount = 0;
+  const queryWaiters = [];
+  /** 进入闸门：已有 QUERY_CONCURRENCY 个在飞查询时排队等待；返回释放函数 */
+  async function acquireQuerySlot() {
+    if (activeQueryCount >= QUERY_CONCURRENCY) {
+      await new Promise((resolve) => queryWaiters.push(resolve));
+    }
+    activeQueryCount += 1;
+    return () => {
+      activeQueryCount -= 1;
+      const next = queryWaiters.shift();
+      if (next) next();
+    };
+  }
+  /** 宿主 queryData 的限并发包装：所有插件查询统一走这里，撞上宿主并发上限时排队重试 */
+  async function queryDataBounded(request) {
+    for (;;) {
+      const release = await acquireQuerySlot();
+      let released = false;
+      try {
+        return await plugin.queryData(request);
+      } catch (error) {
+        if (!/data queries may run at once/i.test(error && error.message ? String(error.message) : String(error))) throw error;
+        // 宿主限流：信号量内可能混入外部占用（其他插件/窗口的查询）。先释放本槽位让排队者前进，稍后再试。
+        released = true;
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      } finally {
+        if (!released) release();
+      }
+    }
+  }
+
   // ---------- 卡片数据获取 ----------
   async function fetchCardData(card) {
     if (card.demo) return DEMO_RESULT;
     if (!plugin.capabilities || !plugin.capabilities.dataApi) throw new Error("当前宿主不支持 host.data:read");
     const cardConnectionId = effectiveConnectionId(card);
     if (!cardConnectionId) throw new Error("卡片缺少数据源：请设置看板默认数据源（顶部下拉）或在卡片中指定");
-    return plugin.queryData({
-      connectionId: cardConnectionId,
-      database: card.database || defaultDatabase || undefined,
-      sql: card.sql,
-      maxRows: MAX_ROWS,
-    });
+    try {
+      return await queryDataBounded({
+        connectionId: cardConnectionId,
+        database: card.database || defaultDatabase || undefined,
+        sql: card.sql,
+        maxRows: MAX_ROWS,
+      });
+    } catch (error) {
+      throw new Error(describeQueryError(error, cardConnectionId));
+    }
   }
 
   function activeBoard() {
@@ -868,17 +915,25 @@
       els.dlgHint.textContent = "当前宿主不支持 host.data:read（capabilities.dataApi=false）。";
       return;
     }
-    const queryConnectionId = effectiveConnectionId(null);
+    // 对话框「数据源」下拉优先：用户在对话框里选的连接应同时用于本次查询（与保存后卡片取 effectiveConnectionId 落盘一致）
+    const queryConnectionId = els.fConnection.value || effectiveConnectionId(null);
     if (!queryConnectionId) {
       els.dlgHint.textContent = "请先设置看板默认数据源，或在卡片中指定数据源。";
       return;
     }
+    const queryConn = datasourceOptions.find((item) => item.id === queryConnectionId);
+    if (queryConn && queryConn.connected === false) {
+      els.dlgHint.textContent = `连接「${queryConn.name || queryConnectionId}」当前未打开：请先点「取消」关闭本窗口，回到左侧连接树双击打开该连接，再重新「查询并智能生成」。`;
+      return;
+    }
+    // 数据库名以用户在对话框里填的为准
+    const queryDatabase = els.fDatabase.value.trim() || defaultDatabase || undefined;
     els.btnQuery.disabled = true;
     els.dlgHint.textContent = "查询中…（首次会对该连接弹出授权确认）";
     try {
-      const data = await plugin.queryData({
+      const data = await queryDataBounded({
         connectionId: queryConnectionId,
-        database: els.fDatabase.value.trim() || defaultDatabase || undefined,
+        database: queryDatabase,
         sql,
         maxRows: MAX_ROWS,
       });
@@ -888,7 +943,7 @@
       const summary = `返回 ${data.rows.length} 行` + (data.elapsedMs ? `，耗时 ${data.elapsedMs}ms` : "") + (data.truncated ? "（已截断）" : "");
       els.dlgHint.textContent = previousHint ? `${summary}；${previousHint}` : summary;
     } catch (error) {
-      els.dlgHint.textContent = error.message;
+      els.dlgHint.textContent = describeQueryError(error, queryConnectionId);
     } finally {
       els.btnQuery.disabled = false;
     }
