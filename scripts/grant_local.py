@@ -36,9 +36,12 @@ def main() -> None:
         "approvedTools": {
             "list_boards": "read",
             "add_card": "write",
+            "update_card": "write",
+            "create_board": "write",
+            "rename_board": "write",
+            "remove_board": "write",
             "remove_card": "write",
         },
-        "disabledTools": [],
     }
     grants = settings.setdefault("plugin_data_grants", {})
     allowed = grants.get(PLUGIN_ID) or []

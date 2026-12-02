@@ -9,7 +9,9 @@
 - **看板默认数据源**：顶部「默认数据源」下拉设置看板级数据库连接，卡片缺省跟随，可在卡片对话框单独覆盖；从真实数据库连接右键打开时卡片沿用该连接
 - 入口：连接树右键 →「打开对话图表看板」（工作台 context 自动携带连接），或直接打开 ChatBoard 连接
 - **查询结果一键入库**：查询结果工具栏「添加到看板」，仅允许添加到「默认数据源 = 结果连接」的看板（严格同源），卡片固定绑定结果连接
-- **智能推断**：按数据形状自动选型（日期维度→折线、文本维度→柱状、双维度→堆叠、双数值→散点）
+- **增量渲染与会话缓存**：切看板/保存/外部变更只重渲染变化的卡片，结果命中 60s 会话缓存；定时刷新按看板级间隔强制重查（默认关闭，可设 30s~30m 或自定义）
+- **PNG 导出**：卡片头部「⤓」按钮，按 2x 像素比导出 PNG 下载
+- **拖拽布局**：卡片头部握住「⠿」可拖动到网格任意位置，右下角可调高度；位置随看板持久化（旧卡片无坐标时保持原自动排布）
 - 多看板切换与重命名；状态存插件自身 `host.storage`（只存 SQL+规格，不存数据）
 - **每 2 秒轮询共享状态**：Agent/MCP 写入的卡片会自动出现在打开的工作台
 - 护栏：≤2000 行查询、≤300 类目、≤8 系列、≤5000 散点
@@ -20,7 +22,11 @@
 | 工具名 | 权限 | 用途 |
 |---|---|---|
 | `dbx_dbx_chart_board__list_boards` | read | 查看当前激活看板库的看板与卡片（含全部看板库清单） |
-| `dbx_dbx_chart_board__add_card` | write | 添加卡片（`title/sql/spec`，可选 `workspaceId/connectionId/database/boardId`；缺省写入当前激活看板库的激活看板，卡片缺省跟随看板默认数据源，`connectionId` 可覆盖） |
+| `dbx_dbx_chart_board__add_card` | write | 添加卡片（`title/sql/spec`，可选 `workspaceId/connectionId/database/boardId`；缺省写入当前激活看板库的激活看板，卡片缺省跟随看板默认数据源，`connectionId` 可覆盖）。同看板内**同标题同 SQL 重复添加会提示已存在**并返回原 cardId，不产生重复卡片 |
+| `dbx_dbx_chart_board__update_card` | write | 修改卡片（`cardId` + 任意字段：`title/sql/spec/database/connectionId/boardId`；SQL 变更且未给 spec 时按新 SQL 重新推断） |
+| `dbx_dbx_chart_board__create_board` | write | 在目标看板库新建看板并设为激活（后续 `add_card` 缺省落此板） |
+| `dbx_dbx_chart_board__rename_board` | write | 重命名看板（`boardId` + `name`，全看板库查找） |
+| `dbx_dbx_chart_board__remove_board` | write | 删除看板及其全部卡片（至少保留一个看板） |
 | `dbx_dbx_chart_board__remove_card` | write | 删除卡片（`cardId`，全部看板库内查找） |
 
 Agent 完整链路：
@@ -86,5 +92,5 @@ Release；手动触发（workflow_dispatch）只构建+留 artifact，不传 Rel
 
 - macOS Intel（darwin-x64）暂未出包：bun 不支持交叉编译，本地 macOS 为 Apple Silicon；
   需要时可在 Intel 机器上跑 `scripts/build_sidecar.sh` 或在 CI matrix 加 macos-intel runner
-- UI 中文为主；无定时刷新调度 / PNG 导出 / 拖拽布局（后续迭代）
+- 定时刷新与拖拽布局均已实现（详见功能节）；结果缓存仅在**当前会话内**（最多 60s），不落盘，刷新页面后首屏会重新查询
 - `host.storage` 整库 ≤1 MiB，看板只存配置，不缓存结果数据

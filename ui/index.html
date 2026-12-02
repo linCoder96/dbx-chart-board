@@ -44,16 +44,17 @@
       button.danger:hover { border-color: var(--danger); color: var(--danger); }
       .banner { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 13px; }
       .cards { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; padding: 14px 16px; align-content: start; }
-      .card { display: flex; flex-direction: column; min-height: 300px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
-      .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 0; }
-      .card-head h2 { margin: 0; font-size: 13.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .card-actions { display: flex; gap: 4px; flex: none; }
-      .card-actions button { border: 0; background: transparent; padding: 4px 6px; font-size: 12px; color: var(--muted); }
-      .card-actions button:hover { color: var(--accent); }
-      .card-actions button.danger:hover { color: var(--danger); }
+      .card { display: flex; flex-direction: column; min-height: 300px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; position: relative; }
+      /* F5：显式坐标的卡片用网格位定位（--x/--y/--w/--h），无坐标的新卡走 CSS Grid 自动排布 */
+      .card[style*="--x:"] { grid-column: calc(var(--x) + 1) / span var(--w); grid-row: calc(var(--y) + 1) / span var(--h); }
+      .card-grab { cursor: grab; touch-action: none; user-select: none; color: var(--muted); font-size: 12px; padding: 0 4px; opacity: 0.55; }
+      .card-grab:hover { opacity: 1; }
+      .card.dragging { opacity: 0.75; box-shadow: 0 6px 18px rgba(0,0,0,0.18); z-index: 10; }
+      .card-resize { position: absolute; right: 2px; bottom: 2px; width: 12px; height: 12px; cursor: ns-resize; touch-action: none; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); opacity: 0.4; }
+      .card-resize:hover { opacity: 1; }
+      .card.dragging, .card:has(.card-resize:hover) { user-select: none; }
       .chart { flex: 1; min-height: 220px; }
       .card-body-msg { flex: 1; display: grid; place-items: center; padding: 12px; color: var(--muted); font-size: 13px; text-align: center; line-height: 1.7; }
-      .card-meta { display: flex; align-items: center; gap: 8px; padding: 8px 12px 10px; border-top: 1px dashed var(--border); min-width: 0; }
       .badge { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 99px; padding: 1px 8px; }
       .badge.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
       .card-meta code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
@@ -80,7 +81,8 @@
       .rv-sql { font-family: Consolas, "Courier New", monospace; font-size: 12px; color: var(--muted); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .rv-preview { min-height: 260px; flex: 1; border: 1px dashed var(--border); border-radius: 10px; }
       .rv-actions { display: flex; align-items: center; gap: 10px; }
-      .rv-status { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
+      .rv-onboard { margin: 4px 0; padding: 12px 14px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--surface); }
+      .rv-onboard-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
       .hidden { display: none !important; }
     </style>
   </head>
@@ -96,7 +98,16 @@
         <select id="board-select" aria-label="看板"></select>
         <input id="board-rename-input" class="hidden" maxlength="60" aria-label="看板名称" />
         <button id="rename-board" class="ghost" type="button">重命名</button>
-        <button id="new-board" class="ghost" type="button">+ 新建看板</button>
+        <select id="refresh-select" aria-label="定时刷新" title="看板自动刷新间隔">
+          <option value="0">不自动刷新</option>
+          <option value="30">每 30 秒</option>
+          <option value="60">每 1 分钟</option>
+          <option value="300">每 5 分钟</option>
+          <option value="900">每 15 分钟</option>
+          <option value="1800">每 30 分钟</option>
+          <option value="custom">自定义…</option>
+        </select>
+        <input id="refresh-custom" class="hidden" type="number" min="10" step="1" placeholder="秒" aria-label="自定义刷新间隔（秒）" title="自定义刷新间隔（秒，≥10）" />
         <button id="delete-board" class="ghost danger" type="button">删除看板</button>
       </div>
     </header>
@@ -200,6 +211,15 @@
           <div class="field">
             <label for="rv-title">卡片标题</label>
             <input id="rv-title" type="text" maxlength="120" placeholder="查询图表" />
+          </div>
+        </div>
+        <div id="rv-onboard" class="rv-onboard hidden">
+          <div class="hint">当前查询连接还没有匹配的看板（目标看板的默认数据源需为该连接）。选择一种方式开始：</div>
+          <div class="rv-onboard-actions">
+            <button id="rv-new-board" class="primary" type="button">新建查询看板</button>
+            <span class="hint">或选择空看板一键设为该连接的数据源：</span>
+            <select id="rv-empty-board" aria-label="空看板"></select>
+            <button id="rv-adopt-board" class="ghost" type="button">设为该连接的数据源</button>
           </div>
         </div>
         <div id="rv-preview" class="rv-preview"></div>

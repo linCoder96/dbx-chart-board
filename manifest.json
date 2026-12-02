@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "id": "com.dnl.dbx-chart-board",
   "name": "ChatBoard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "dnl",
   "description": "AI-friendly dashboard: turn query results into charts by talking to an agent via MCP tools.",
   "icon": "assets/plugin.svg",
@@ -50,6 +50,10 @@
       "tools": {
         "list_boards": { "access": "read", "toolset": "chart-board" },
         "add_card": { "access": "write", "toolset": "chart-board" },
+        "update_card": { "access": "write", "toolset": "chart-board" },
+        "create_board": { "access": "write", "toolset": "chart-board" },
+        "rename_board": { "access": "write", "toolset": "chart-board" },
+        "remove_board": { "access": "write", "toolset": "chart-board" },
         "remove_card": { "access": "write", "toolset": "chart-board" }
       }
     },
