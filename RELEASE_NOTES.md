@@ -1,4 +1,4 @@
-# Release v0.2.0 — ChatBoard
+# Release v0.2.1 — ChatBoard
 
 ChatBoard turns SQL query results into a persistent, conversation-driven dashboard inside DBX: tell an agent what you want and it adds the chart card for you.
 
@@ -33,6 +33,24 @@ ChatBoard turns SQL query results into a persistent, conversation-driven dashboa
   platform sidecar path. A tag-triggered GitHub Actions matrix compiles the bun sidecar
   on each OS, packages the `.dbxp`, and uploads the artifacts plus a merged
   `release-candidates.json` to the GitHub Release.
+
+## What's new in 0.2.1
+
+- **Faster workbench**: session-level result cache (60s TTL) plus diff rendering — switching
+  boards or adding a card no longer re-queries and rebuilds every chart.
+- **Auto refresh**: optional per-board interval (30s/1m/5m/15m/30m or custom), off by default.
+- **PNG export** per card (2x pixel ratio) for reports and sharing.
+- **Drag layout**: move cards on the grid and resize height with the native pointer handles;
+  positions persist with the board.
+- **Richer MCP tools**: 7 tools now — `add_card` is idempotent (duplicate title+SQL returns
+  the existing cardId), and `update_card`, `create_board`, `rename_board`, `remove_board`
+  let agents maintain boards end to end.
+- **Card health feedback**: the workbench writes `card.health` (ok/error + reason) after
+  rendering; `list_boards` surfaces it so agents can self-check and repair via `update_card`.
+- **Smoother onboarding**: the result-view「添加到看板」now offers in-place fixes when no
+  board matches the query connection (create a query board or adopt an empty board),
+  while keeping cards strictly bound to the result connection. New boards inherit the
+  current board's datasource.
 
 ## Candidate artifacts (unsigned, for store review)
 

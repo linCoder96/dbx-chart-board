@@ -1307,7 +1307,13 @@
   // ---------- 看板操作 ----------
   async function createBoard() {
     const name = "看板 " + (boards.length + 1);
-    const board = { id: uid(), name, defaultConnectionId: "", cards: [] };
+    const current = activeBoard();
+    const board = {
+      id: uid(),
+      name,
+      defaultConnectionId: (current && current.defaultConnectionId) || "",
+      cards: [],
+    };
     boards.push(board);
     activeBoardId = board.id;
     await saveState();

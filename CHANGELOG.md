@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-02
 
 ### Added
 - 会话内结果缓存（默认 60s）与看板级 diff 渲染：切看板/保存/外部变更只重渲染变化的卡片，
@@ -18,9 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP 工具补齐：`update_card`（改 title/sql/spec/database/connectionId、可移动看板）、
   `create_board`、`rename_board`、`remove_board`；`add_card` 对同标题同 SQL
   重复调用返回已存在卡片 id，不再产生重复卡片。
+- 卡片健康状态回读：工作台渲染后写入 `card.health`（ok/error + 原因），`list_boards`
+  回读供 Agent 自检；`update_card` 变更时清除旧状态。
+- result-view 无匹配看板引导：结果视图内一键新建查询看板或对空看板设数据源，
+  无需先去工作台配置；卡片仍严格绑定结果连接。
 
 ### Changed
+- 新建看板默认沿用当前看板的数据源，减少「建完再配」。
 - 版本升至 0.2.1；manifest 与 `scripts/grant_local.py` 工具授权清单同步新增 4 个工具。
+
 
 ## [0.2.0] - 2026-11-30
 
