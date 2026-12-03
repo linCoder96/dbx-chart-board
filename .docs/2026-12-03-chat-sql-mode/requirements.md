@@ -42,5 +42,13 @@ AI 能力来自宿主：`host.ai` 权限 + `capabilities.aiCompletion`；模型�
 
 | 议题 | 决策 | 状态 |
 |---|---|---|
-| Chat 模式生成 SQL | 对话框 Tab，宿主 AI 默认模型，回填不自动执行 | 可开始实现 |
-| 版本 | 重发 0.2.1（当前未 pinned） | 可开始执行 |
+| Chat 模式生成 SQL | 对话框 Tab，宿主 AI 默认模型，回填不自动执行 | 已完成（2026-12-03 实现，随 0.2.1 重发） |
+| 版本 | 重发 0.2.1（当前未 pinned） | 已完成（v0.2.1 重发，sha 已固定，待 store PR pinned） |
+
+## 实现与重发完成记录（2026-12-03）
+
+- 实现：manifest 加 `host.ai`；对话框加 SQL/Chat Tab；Chat 调 `ai.listModels()` 取默认模型、`ai.generateText()` 生成 SQL，清洗（去围栏/取第一条 SELECT/WITH/只读校验）后回填 SQL 框并切回 SQL 模式；无 AI 能力显示禁用说明；生成中不自动执行查询。
+- 文档：README 功能+权限、CHANGELOG 0.2.1、RELEASE_NOTES 0.2.1 均补 Chat 模式。
+- 验证：`node --check` 双端 + manifest JSON 通过；静态复核 SQL 原流程未动（btnQuery/dlgSave 绑定不变）、降级路径与只读校验完整。
+- 重发 0.2.1：确认无 store PR pinned → 删旧 Release/tag → 提交 c67d4af → 推 dev → 重打 v0.2.1 → 提前建 Release → CI Run 47096830145 一次 success（三平台 build + assemble）→ Release 7 个资产齐全（3×.dbxp + 3×.artifact.json + release-candidates.json）。本地工作区干净，tag 指向 c67d4af。
+- 红线提醒：新资产 sha 已固定，后续 store PR pinned 后绝不可再挪 tag 重打；建议尽快提 store PR 锁定。
