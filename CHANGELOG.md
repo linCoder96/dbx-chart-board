@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   回读供 Agent 自检；`update_card` 变更时清除旧状态。
 - result-view 无匹配看板引导：结果视图内一键新建查询看板或对空看板设数据源，
   无需先去工作台配置；卡片仍严格绑定结果连接。
+- Chat 模式建卡：对话框切到 Chat，用自然语言描述图表，调用宿主 AI（默认模型）
+  生成只读 SQL 回填；不自动执行，宿主发送前弹确认；无 AI 能力时显示禁用说明。
 
 ### Changed
 - 新建看板默认沿用当前看板的数据源，减少「建完再配」。

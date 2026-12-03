@@ -51,6 +51,10 @@ ChatBoard turns SQL query results into a persistent, conversation-driven dashboa
   board matches the query connection (create a query board or adopt an empty board),
   while keeping cards strictly bound to the result connection. New boards inherit the
   current board's datasource.
+- **Chat mode for card creation**: describe the chart in plain language; the host AI
+  (default model, `host.ai`) generates a read-only SQL statement that is filled back into
+  the SQL box for review. No automatic execution; the host asks for confirmation before
+  each generation. Graceful disabled hint when the host lacks AI support.
 
 ## Candidate artifacts (unsigned, for store review)
 

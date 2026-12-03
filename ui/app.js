@@ -34,6 +34,13 @@
     dlgTitle: document.getElementById("dlg-title"),
     fTitle: document.getElementById("f-title"),
     fSql: document.getElementById("f-sql"),
+    tabSql: document.getElementById("tab-sql"),
+    tabChat: document.getElementById("tab-chat"),
+    modeSql: document.getElementById("mode-sql"),
+    modeChat: document.getElementById("mode-chat"),
+    fChat: document.getElementById("f-chat"),
+    btnGenerateSql: document.getElementById("btn-generate-sql"),
+    aiHint: document.getElementById("ai-hint"),
     fDatabase: document.getElementById("f-database"),
     fConnection: document.getElementById("f-connection"),
     btnQuery: document.getElementById("btn-query"),
@@ -1194,6 +1201,110 @@
     updatePreview();
   }
 
+  // ---------- Chat 模式：宿主 AI 生成 SQL ----------
+  let aiModel = null; // { configId, model } 默认模型
+  let chatMode = "sql"; // "sql" | "chat"
+  let aiBusy = false;
+
+  /** 能力探测：宿主需 host.ai + capabilities.aiCompletion + listModels/generateText */
+  async function refreshAiAvailability() {
+    const caps = plugin.capabilities || {};
+    const ai = plugin.ai;
+    const available = !!(caps.ai && caps.aiCompletion && ai && typeof ai.listModels === "function" && typeof ai.generateText === "function");
+    els.btnGenerateSql.disabled = !available || aiBusy;
+    if (!available) {
+      aiModel = null;
+      els.aiHint.textContent = "当前宿主不支持 AI 生成 SQL：请升级 DBX 或在设置中配置 AI 模型。";
+      return false;
+    }
+    try {
+      const models = (await ai.listModels()) || [];
+      aiModel = models.find((item) => item && item.isDefault) || models[0] || null;
+      if (!aiModel) {
+        els.btnGenerateSql.disabled = true;
+        els.aiHint.textContent = "宿主未提供可用 AI 模型：请先在 DBX 设置中配置 API 模型。";
+        return false;
+      }
+      els.aiHint.textContent = `模型：${aiModel.name || aiModel.model}（宿主会在发送前弹确认）`;
+      return true;
+    } catch (error) {
+      aiModel = null;
+      els.btnGenerateSql.disabled = true;
+      els.aiHint.textContent = "读取 AI 模型失败：" + (error && error.message ? error.message : String(error));
+      return false;
+    }
+  }
+
+  function setChatMode(mode) {
+    chatMode = mode;
+    els.modeSql.classList.toggle("hidden", mode !== "sql");
+    els.modeChat.classList.toggle("hidden", mode !== "chat");
+    els.tabSql.classList.toggle("active", mode === "sql");
+    els.tabChat.classList.toggle("active", mode === "chat");
+    els.dlgHint.textContent = "";
+  }
+
+  function buildSqlPrompt(description) {
+    const dialect = context.dbType || datasourceOptions.find((item) => item.id === (els.fConnection.value || effectiveConnectionId(null)))?.dbType || "通用 SQL";
+    return [
+      `数据库方言：${dialect}`,
+      "用户想看的数据图表：" + description.trim(),
+      "请只输出一条 DBX 可执行的只读 SELECT 或 WITH 查询语句，不要解释、不要 markdown 代码围栏、不要分号以外的多语句。",
+      "输出必须是单条 SQL 文本本身。",
+    ].join("\n");
+  }
+
+  /** 清洗 AI 文本：去 markdown 围栏、截取第一条 SELECT/WITH、校验只读 */
+  function extractSql(text) {
+    let cleaned = String(text || "").trim();
+    const fence = /```(?:sql)?\s*([\s\S]*?)```/i.exec(cleaned);
+    if (fence) cleaned = fence[1].trim();
+    const match = /\b(select|with)\b[\s\S]*/i.exec(cleaned);
+    if (!match) throw new Error("AI 未返回可识别的 SELECT/WITH 查询。");
+    let sql = match[0].trim();
+    const semi = sql.indexOf(";");
+    if (semi >= 0) sql = sql.slice(0, semi).trim();
+    if (!/^(select|with)\b/i.test(sql)) throw new Error("生成的 SQL 不是只读 SELECT/WITH，已拒绝。");
+    return sql;
+  }
+
+  async function generateSqlFromChat() {
+    if (aiBusy) return;
+    const description = els.fChat.value.trim();
+    if (!description) {
+      els.aiHint.textContent = "请先描述你想看的图表。";
+      return;
+    }
+    if (!aiModel || !plugin.ai || typeof plugin.ai.generateText !== "function") {
+      await refreshAiAvailability();
+      if (!aiModel) return;
+    }
+    aiBusy = true;
+    els.btnGenerateSql.disabled = true;
+    const original = els.btnGenerateSql.textContent;
+    els.btnGenerateSql.textContent = "生成中…";
+    els.aiHint.textContent = "生成中…（宿主会弹出确认，请在宿主窗口确认）";
+    try {
+      const text = await plugin.ai.generateText({
+        configId: aiModel.configId,
+        model: aiModel.model,
+        prompt: buildSqlPrompt(description),
+      });
+      const sql = extractSql(text);
+      els.fSql.value = sql;
+      setChatMode("sql");
+      els.dlgHint.textContent = "已生成 SQL，请检查后点「查询并智能生成」。";
+      els.aiHint.textContent = "";
+    } catch (error) {
+      els.aiHint.textContent = "生成失败：" + (error && error.message ? error.message : String(error));
+    } finally {
+      aiBusy = false;
+      els.btnGenerateSql.textContent = original;
+      if (aiModel) refreshAiAvailability().catch(() => {});
+      else els.btnGenerateSql.disabled = true;
+    }
+  }
+
   function openDialog(card) {
     dialogState.editingId = card ? card.id : null;
     dialogState.previewData = null;
@@ -1222,6 +1333,9 @@
     els.previewWrap.classList.remove("show");
     els.dlgHint.textContent = "";
     els.btnQuery.disabled = false;
+    els.fChat.value = "";
+    setChatMode("sql");
+    refreshAiAvailability().catch(() => {}); // 异步探测，不阻塞对话框打开
     els.dialog.showModal();
   }
 
@@ -1448,6 +1562,12 @@
       await saveState();
       renderAll();
     });
+    els.tabSql.addEventListener("click", () => setChatMode("sql"));
+    els.tabChat.addEventListener("click", () => {
+      setChatMode("chat");
+      refreshAiAvailability().catch(() => {});
+    });
+    els.btnGenerateSql.addEventListener("click", generateSqlFromChat);
     els.btnQuery.addEventListener("click", queryForDialog);
     els.dlgCancel.addEventListener("click", () => els.dialog.close());
     els.dlgSave.addEventListener("click", saveDialogCard);

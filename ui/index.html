@@ -62,7 +62,10 @@
       .footer { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--border); background: var(--surface); }
       .status { margin-left: auto; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       dialog { width: min(720px, calc(100vw - 40px)); border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--fg); padding: 0; }
-      dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+      .mode-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+      .mode-tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font-size: 12.5px; padding: 6px 12px; }
+      .mode-tab:hover { color: var(--accent); }
+      .mode-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
       .dlg-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; max-height: 78vh; overflow: auto; }
       .dlg-body h3 { margin: 0; font-size: 15px; }
       .field { display: flex; flex-direction: column; gap: 5px; }
@@ -133,9 +136,29 @@
           <label for="f-title">标题</label>
           <input id="f-title" type="text" maxlength="120" placeholder="例如：各渠道订单趋势" />
         </div>
-        <div class="field">
-          <label for="f-sql">SQL（只读 SELECT）</label>
-          <textarea id="f-sql" spellcheck="false" placeholder="SELECT date, channel, count(*) AS orders FROM orders GROUP BY 1, 2 ORDER BY 1"></textarea>
+        <div class="mode-tabs" role="tablist">
+          <button id="tab-sql" class="mode-tab active" type="button" role="tab">SQL 模式</button>
+          <button id="tab-chat" class="mode-tab" type="button" role="tab">Chat 模式（AI 生成 SQL）</button>
+        </div>
+        <div id="mode-sql">
+          <div class="field">
+            <label for="f-sql">SQL（只读 SELECT）</label>
+            <textarea id="f-sql" spellcheck="false" placeholder="SELECT date, channel, count(*) AS orders FROM orders GROUP BY 1, 2 ORDER BY 1"></textarea>
+          </div>
+        </div>
+        <div id="mode-chat" class="hidden">
+          <div class="field">
+            <label for="f-chat">用自然语言描述你想看的图表</label>
+            <textarea id="f-chat" spellcheck="false" placeholder="例如：按月份统计各渠道的订单量，用折线图展示趋势"></textarea>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <button id="btn-generate-sql" class="primary" type="button">生成 SQL</button>
+            </div>
+            <div class="field">
+              <span id="ai-hint" class="hint dialog-hint"></span>
+            </div>
+          </div>
         </div>
         <div class="field-row">
           <div class="field">
