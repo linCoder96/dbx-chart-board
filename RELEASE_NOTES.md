@@ -11,6 +11,11 @@ ChatBoard turns SQL query results into a persistent, conversation-driven dashboa
 - **Version consistency guard**: packaging now fails when `backend/index.js` and
   `manifest.json` disagree, or when the bundled sidecar reports a different
   `plugin/initialize` version, so a mismatched backend identity cannot ship again.
+- **Card layout restored**: the 0.2.1 drag-layout refactor had dropped the card head,
+  action and meta styles — titles fell back to the browser's default heading size, action
+  buttons grew borders, and the SQL line overflowed. The header is compact again with
+  quiet icon actions, SQL is no longer shown on the card face (hover the meta row for the
+  full statement, the edit dialog still edits it), and height resizing now re-fits the chart.
 
 ## Highlights
 
@@ -23,8 +28,8 @@ ChatBoard turns SQL query results into a persistent, conversation-driven dashboa
   shape, and call `add_card` — the card appears in an open workbench within ~2 seconds.
 - **Safety**: read-only `host.data:read` queries with per-connection consent;
   `host.connections:read` enumerates sanitized connection summaries (no secrets) for the
-  datasource pickers; SQL shown on every card; row/point/category caps; cards persist via
-  `host.storage` (no result data cached).
+  datasource pickers; SQL available on card hover and in the edit dialog; row/point/category
+  caps; cards persist via `host.storage` (no result data cached).
 - **Connection-provider entry**: ChatBoard shows up in the New Connection dialog (plugin
   category). A created board-workspace connection lives in the connection tree and opens
   straight into the board; the workbench binds a real database via a datasource picker

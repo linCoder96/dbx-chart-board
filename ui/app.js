@@ -717,6 +717,7 @@
       chartInstances.set(card.id, chart);
     }
     metaEl.innerHTML = "";
+    metaEl.title = "";
     try {
       const data = await fetchCardData(card, force);
       const cls = classify(data);
@@ -745,10 +746,10 @@
         warn.textContent = warnings[0];
         metaEl.appendChild(warn);
       }
-      const sqlEl = document.createElement("code");
-      sqlEl.textContent = card.demo ? "示例数据（不执行查询）" : card.sql.replace(/\s+/g, " ");
-      sqlEl.title = card.demo ? "" : card.sql;
-      metaEl.appendChild(sqlEl);
+      // SQL 不在卡片面板展示：悬停元信息行查看完整语句，编辑对话框可改
+      metaEl.title = card.demo ? "示例数据（不执行查询）" : card.sql;
+      // badge 追加后 meta 行从隐藏变为占位，图表容器变矮；卡片外框高度固定，需主动同步尺寸
+      chart.resize();
       writeCardHealth(card, "ok");
     } catch (error) {
       // 查询失败：销毁实例展示文本，下次渲染重新创建
@@ -1029,6 +1030,16 @@
     let startY = 0;
     let originH = 0;
     let resizing = false;
+    let chartResizeFrame = 0;
+    // 高度拖拽期间按帧合并 chart.resize，避免 pointermove 高频重绘
+    const resizeChart = () => {
+      if (chartResizeFrame) return;
+      chartResizeFrame = requestAnimationFrame(() => {
+        chartResizeFrame = 0;
+        const chart = chartInstances.get(card.id);
+        if (chart) chart.resize();
+      });
+    };
     handle.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -1044,6 +1055,7 @@
       const cellHeight = CARD_BASE_HEIGHT + GRID_GAP;
       card.h = Math.max(MIN_CARD_H, Math.min(MAX_CARD_H, originH + Math.round((event.clientY - startY) / cellHeight)));
       applyCardPosition(card, article);
+      resizeChart();
     });
     const endResize = async (event) => {
       if (!resizing) return;

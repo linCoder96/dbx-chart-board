@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   整个看板工作台无法初始化。
 - `updateGridLayout` 中未声明的 `gridCols` 赋值在严格模式下抛 `ReferenceError`，
   阻断 `renderAll`（该变量无任何读取方，直接删除）。
+- 卡片布局回退：0.2.1 拖拽重构误删卡片头部/操作按钮/元信息样式，标题回退为浏览器默认
+  字号、操作按钮变成带边框大按钮、SQL 行溢出卡片；恢复紧凑头部并去掉面板内 SQL 行
+  （悬停元信息行可查看完整语句），网格补 `grid-auto-rows`，badge 占位与高度拖拽后图表随新尺寸重绘。
 
 ## [0.2.1] - 2026-12-02
 
