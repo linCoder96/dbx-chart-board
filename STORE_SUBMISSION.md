@@ -9,23 +9,23 @@
 |---|---|
 | 插件 ID | `com.dnl.dbx-chart-board` |
 | 名称 | ChatBoard / 对话图表看板 |
-| 版本 | `0.2.0`（git tag `v0.2.0`） |
+| 版本 | `0.2.2`（git tag `v0.2.2`） |
 | 许可证 | Apache-2.0 |
-| 候选包 | 三平台：`dist/com.dnl.dbx-chart-board-0.2.0-{windows-x64,darwin-arm64,linux-x64}.dbxp`（未签名，CI 产出） |
+| 候选包 | 三平台：`dist/com.dnl.dbx-chart-board-0.2.2-{windows-x64,darwin-arm64,linux-x64}.dbxp`（未签名，CI 产出） |
 | 候选清单 | `release-candidates.json`（含真实 sha256/size） |
 | 发布说明 | `RELEASE_NOTES.md` |
-| 权限 | `host.data:read`, `host.connections:read`, `host.storage` |
-| MCP 工具 | `add_card`, `list_boards`, `remove_card`（`external_tools: true`） |
+| 权限 | `host.data:read`, `host.connections:read`, `host.storage`, `host.ai` |
+| MCP 工具 | `add_card`, `update_card`, `remove_card`, `list_boards`, `create_board`, `rename_board`, `remove_board`（`external_tools: true`） |
 
 ## 提交到 dbx-store 所需（需公开源码仓库与 GitHub 账号）
 
 1. 仓库已推送至公开远端 `https://github.com/linCoder96/dbx-chart-board.git`；
    dbx-store PR 时设 `source`/`homepage` 指向该地址。
-2. 创建 GitHub Release `v0.2.0`（打 tag `v0.2.0` 后由
+2. 创建 GitHub Release `v0.2.2`（打 tag `v0.2.2` 后由
    `.github/workflows/plugin-build.yml` 三平台 matrix 自动构建并上传）：
-   - `com.dnl.dbx-chart-board-0.2.0-windows-x64.dbxp`
-   - `com.dnl.dbx-chart-board-0.2.0-darwin-arm64.dbxp`
-   - `com.dnl.dbx-chart-board-0.2.0-linux-x64.dbxp`
+   - `com.dnl.dbx-chart-board-0.2.2-windows-x64.dbxp`
+   - `com.dnl.dbx-chart-board-0.2.2-darwin-arm64.dbxp`
+   - `com.dnl.dbx-chart-board-0.2.2-linux-x64.dbxp`
    - `release-candidates.json`（CI 自动合并三平台 sha256/size）
    - `RELEASE_NOTES.md` 内容作为 Release Notes
 3. 向 `t8y2/dbx-store` 提 PR（fork 后对 `main`），按其 `CONTRIBUTING.md` 提交
