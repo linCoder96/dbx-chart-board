@@ -10,7 +10,7 @@ const os = require("node:os");
 const readline = require("node:readline");
 
 const PLUGIN_ID = "com.dnl.dbx-chart-board";
-const PLUGIN_VERSION = "0.2.1";
+const PLUGIN_VERSION = "0.2.2";
 const STORE_KEY = "chart-board:v2";
 const DEFAULT_WORKSPACE_ID = "default";
 const DEFAULT_WORKSPACE_NAME = "本地看板库";

@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "id": "com.dnl.dbx-chart-board",
   "name": "ChatBoard",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "dnl",
   "description": "AI-friendly dashboard: turn query results into charts by talking to an agent via MCP tools.",
   "icon": "assets/plugin.svg",
