@@ -1,6 +1,16 @@
-# Release v0.2.1 — ChatBoard
+# Release v0.2.2 — ChatBoard
 
 ChatBoard turns SQL query results into a persistent, conversation-driven dashboard inside DBX: tell an agent what you want and it adds the chart card for you.
+
+## What's new in 0.2.2
+
+- **Workbench opens again**: 0.2.1 could abort at startup with
+  `Cannot read properties of null (reading 'addEventListener')` — the topbar rebuild had
+  dropped the「+ New board」button the UI still bound events to, and a stray assignment to
+  an undeclared variable aborted the first render. Both fixed.
+- **Version consistency guard**: packaging now fails when `backend/index.js` and
+  `manifest.json` disagree, or when the bundled sidecar reports a different
+  `plugin/initialize` version, so a mismatched backend identity cannot ship again.
 
 ## Highlights
 

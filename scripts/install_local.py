@@ -63,7 +63,8 @@ def main() -> None:
     if old:
         previous = json.loads(old[-1].read_text(encoding="utf-8"))
         sequence = int(previous.get("sequence", 0)) + 1
-        provenance = previous.get("provenance", provenance)
+        # 不继承上一版 provenance：商店签名包会带来 marketplace 标记，
+        # 宿主按签名校验本地拼装包（无 signature.json）时会拒绝加载
         old[-1].unlink()
 
     record = {
