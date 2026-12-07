@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-07
+
+### Fixed
+- 工作台初始化失败（`Cannot read properties of null (reading 'addEventListener')`）：
+  0.2.1 顶栏重构时误删「+ 新建看板」按钮，`bindEvents` 对 null 元素绑定事件抛错，
+  整个看板工作台无法初始化。
+- `updateGridLayout` 中未声明的 `gridCols` 赋值在严格模式下抛 `ReferenceError`，
+  阻断 `renderAll`（该变量无任何读取方，直接删除）。
+
 ## [0.2.1] - 2026-12-02
 
 ### Added

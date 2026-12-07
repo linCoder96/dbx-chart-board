@@ -944,7 +944,6 @@
 
   /** 只给显式坐标的卡片应用网格位；新卡片走 CSS Grid 自动排布，不动旧数据 */
   function updateGridLayout() {
-    gridCols = computeGridCols();
     for (const card of (activeBoard() && activeBoard().cards) || []) {
       const el = cardEls.get(card.id);
       if (!el) continue;
