@@ -16,6 +16,7 @@
 | 发布说明 | `RELEASE_NOTES.md` |
 | 权限 | `host.data:read`, `host.connections:read`, `host.storage`, `host.ai` |
 | MCP 工具 | `add_card`, `update_card`, `remove_card`, `list_boards`, `create_board`, `rename_board`, `remove_board`（`external_tools: true`） |
+| 历史 PR | `t8y2/dbx-store#652`（0.2.1 候选，已 pinned） |
 
 ## 提交到 dbx-store 所需（需公开源码仓库与 GitHub 账号）
 
@@ -26,6 +27,7 @@
    - `com.dnl.dbx-chart-board-0.2.2-windows-x64.dbxp`
    - `com.dnl.dbx-chart-board-0.2.2-darwin-arm64.dbxp`
    - `com.dnl.dbx-chart-board-0.2.2-linux-x64.dbxp`
+   （v0.2.1 已于 2026-12-03 发布，资产保留在 Release `v0.2.1`）
    - `release-candidates.json`（CI 自动合并三平台 sha256/size）
    - `RELEASE_NOTES.md` 内容作为 Release Notes
 3. 向 `t8y2/dbx-store` 提 PR（fork 后对 `main`），按其 `CONTRIBUTING.md` 提交
@@ -35,6 +37,7 @@
 4. PR 的 CI 校验候选并在签名完成前保持红灯（属预期）；维护者执行受保护的
    「Sign plugin PR candidates」工作流：校验 pinned 字节 → 签名 → 上传签名资产 →
    回写 `plugins/<id>.json` 与 `catalog/index.json` → CI 绿灯后合并（作者不接触签名密钥）。
+   **红线**：PR 已 pinned `v0.2.1` 三平台 sha256；此后绝不可再挪 tag 重打。
 
 ## 注意
 
