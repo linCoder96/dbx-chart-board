@@ -5,7 +5,39 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.2] - 2026-12-07
+
+### Fixed
+- 工作台初始化失败（`Cannot read properties of null (reading 'addEventListener')`）：
+  0.2.1 顶栏重构时误删「+ 新建看板」按钮，`bindEvents` 对 null 元素绑定事件抛错，
+  整个看板工作台无法初始化。
+- `updateGridLayout` 中未声明的 `gridCols` 赋值在严格模式下抛 `ReferenceError`，
+  阻断 `renderAll`（该变量无任何读取方，直接删除）。
+
+## [0.2.1] - 2026-12-02
+
+### Added
+- 会话内结果缓存（默认 60s）与看板级 diff 渲染：切看板/保存/外部变更只重渲染变化的卡片，
+  未变化卡片保留 DOM 与 echarts 实例，不再全量重查。
+- 看板级定时刷新：顶部控件选择间隔（30s/1m/5m/15m/30m 或自定义 ≥10s），默认关闭，
+  开启后按间隔强制重查本看板全部卡片。
+- 卡片 PNG 导出按钮（2x 像素比，`getDataURL` 下载）。
+- 拖拽布局：卡片头部「⠿」拖动到网格任意位置、右下角调整高度，坐标随看板持久化
+  （旧卡片无坐标时保持自动排布）。
+- MCP 工具补齐：`update_card`（改 title/sql/spec/database/connectionId、可移动看板）、
+  `create_board`、`rename_board`、`remove_board`；`add_card` 对同标题同 SQL
+  重复调用返回已存在卡片 id，不再产生重复卡片。
+- 卡片健康状态回读：工作台渲染后写入 `card.health`（ok/error + 原因），`list_boards`
+  回读供 Agent 自检；`update_card` 变更时清除旧状态。
+- result-view 无匹配看板引导：结果视图内一键新建查询看板或对空看板设数据源，
+  无需先去工作台配置；卡片仍严格绑定结果连接。
+- Chat 模式建卡：对话框切到 Chat，用自然语言描述图表，调用宿主 AI（默认模型）
+  生成只读 SQL 回填；不自动执行，宿主发送前弹确认；无 AI 能力时显示禁用说明。
+
+### Changed
+- 新建看板默认沿用当前看板的数据源，减少「建完再配」。
+- 版本升至 0.2.1；manifest 与 `scripts/grant_local.py` 工具授权清单同步新增 4 个工具。
+
 
 ## [0.2.0] - 2026-11-30
 

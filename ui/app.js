@@ -8,7 +8,7 @@
   const plugin = window.dbxPlugin;
   const STORE_KEY = "chart-board:v2";
   const DEFAULT_WORKSPACE_ID = "default"; // 与 backend 同值字面量
-  const DEFAULT_WORKSPACE_NAME = "默认看板库";
+  const DEFAULT_WORKSPACE_NAME = "本地看板库";
   // 与 DBX 内置 AI 图表协议对齐的护栏数值（防止大结果集拖垮 WebView）
   const MAX_ROWS = 2000;
   const MAX_POINTS = 5000;
@@ -34,6 +34,13 @@
     dlgTitle: document.getElementById("dlg-title"),
     fTitle: document.getElementById("f-title"),
     fSql: document.getElementById("f-sql"),
+    tabSql: document.getElementById("tab-sql"),
+    tabChat: document.getElementById("tab-chat"),
+    modeSql: document.getElementById("mode-sql"),
+    modeChat: document.getElementById("mode-chat"),
+    fChat: document.getElementById("f-chat"),
+    btnGenerateSql: document.getElementById("btn-generate-sql"),
+    aiHint: document.getElementById("ai-hint"),
     fDatabase: document.getElementById("f-database"),
     fConnection: document.getElementById("f-connection"),
     btnQuery: document.getElementById("btn-query"),
@@ -56,9 +63,33 @@
     rvPreview: document.getElementById("rv-preview"),
     rvAdd: document.getElementById("rv-add"),
     rvStatus: document.getElementById("rv-status"),
+    rvOnboard: document.getElementById("rv-onboard"),
+    rvNewBoard: document.getElementById("rv-new-board"),
+    rvEmptyBoard: document.getElementById("rv-empty-board"),
+    rvAdoptBoard: document.getElementById("rv-adopt-board"),
     renameBoard: document.getElementById("rename-board"),
     boardRenameInput: document.getElementById("board-rename-input"),
+    refreshSelect: document.getElementById("refresh-select"),
+    refreshCustom: document.getElementById("refresh-custom"),
   };
+
+  // ---------- F1/F2/F5 运行时状态（不落盘） ----------
+  const CACHE_TTL = 60 * 1000; // 会话内结果缓存有效时长（F1）
+  const REFRESH_PRESETS = [30, 60, 300, 900, 1800]; // 秒；0=关（F2）
+  const DEFAULT_CARD_W = 1;
+  const DEFAULT_CARD_H = 1;
+  const MIN_CARD_W = 1;
+  const MIN_CARD_H = 1;
+  const MAX_CARD_H = 8;
+  const GRID_GAP = 14;
+  const CARD_BASE_HEIGHT = 300;
+  const MIN_COL_WIDTH = 360;
+  const renderedSnapshots = new Map(); // cardId -> 渲染时元数据快照（title/sql/spec/…），diff 用
+  const resultCache = new Map(); // cacheKey -> { data, at }
+  const cardEls = new Map(); // cardId -> element（F5）
+  let uiRefreshCustom = false; // F2：用户正在输入自定义间隔（不落盘，避免选择中被渲染覆盖）
+  let scheduledRefreshKey = ""; // F2：当前已调度定时器对应的 (boardId|seconds)，未变化不重建
+  let refreshTick = null; // F2 定时刷新调度器
 
   // ---------- 宿主状态 ----------
   let context = {};
@@ -206,6 +237,20 @@
     }
   }
 
+  /**
+   * 仅状态变化时把渲染结果写入 card.health，供 Agent 通过 list_boards 自检。
+   * 时间戳不参与比对，避免定时刷新/轮询反复写爆 host.storage（≤1 MiB）。
+   */
+  function writeCardHealth(card, state, reason) {
+    if (!card) return;
+    const next = { state, at: Date.now() };
+    if (state === "error" && reason) next.reason = String(reason).slice(0, 200);
+    const prev = card.health;
+    if (prev && prev.state === next.state && (prev.reason || "") === (next.reason || "")) return;
+    card.health = next;
+    saveState(); // saveState 内部同步 lastPersistedSnapshot，轮询不会误判为 Agent 变更
+  }
+
   /** 轮询共享状态：Sidecar/MCP 写入卡片后（约 2 秒）自动刷新工作台 */
   function startPolling() {
     if (!plugin.capabilities || !plugin.capabilities.storage) return;
@@ -227,7 +272,7 @@
   }
 
 
-  // ---------- 看板库上下文（ChatBoard 连接 = 独立看板库；其余上下文 = 默认看板库） ----------
+  // ---------- 看板库上下文（任何携带连接 id 的上下文 = 该连接的看板库；无连接上下文 = 本地兜底库） ----------
   function applyContext(nextContext) {
     context = nextContext || {};
     // 宿主 context 形状（实测）：ChatBoard 连接带 connectionType:"chart-board"、连接名在 connection.name；
@@ -236,9 +281,9 @@
     defaultDatabase = context.database || "";
     contextIsPlugin =
       context.connectionType === "chart-board" || context.dbType === "plugin" || context.dbType === "chart-board";
-    workspaceId = contextIsPlugin && connectionId ? connectionId : DEFAULT_WORKSPACE_ID;
+    workspaceId = connectionId ? connectionId : DEFAULT_WORKSPACE_ID;
     const connName = (context.connection && context.connection.name) || context.name || "";
-    workspaceName = contextIsPlugin ? connName || workspaceId || DEFAULT_WORKSPACE_NAME : DEFAULT_WORKSPACE_NAME;
+    workspaceName = connName || (connectionId ? connectionId : DEFAULT_WORKSPACE_NAME);
     els.workspaceName.textContent = workspaceName;
   }
 
@@ -281,6 +326,14 @@
   function effectiveConnectionId(card) {
     const board = activeBoard();
     return (card && card.connectionId) || (board && board.defaultConnectionId) || (!contextIsPlugin ? connectionId : "");
+  }
+  /** 宿主查询错误 → 可执行指引：host.data:read 只允许在「已打开的连接」上查询，DBX 不会替插件自动打开连接 */
+  function describeQueryError(error, connectionId) {
+    const message = error && error.message ? String(error.message) : String(error);
+    if (!/Connection is not open/i.test(message)) return message;
+    const conn = datasourceOptions.find((item) => item.id === connectionId);
+    const name = (conn && (conn.name || conn.id)) || connectionId || "该连接";
+    return `连接「${name}」未打开：DBX 只允许在已打开的连接上查询，且不会自动替插件打开连接。请先点「取消」关闭本窗口，回到左侧连接树双击打开该连接，再重新「查询并智能生成」。`;
   }
   // ---------- 列分类与智能推断 ----------
   /** 按采样值把列分为数值/日期/文本，用于免配置图表选型 */
@@ -564,18 +617,80 @@
     };
   }
 
+  // ---------- 查询并发闸（宿主 pluginHostBridge 限 4 个在飞 queryData，插件侧信号量排队避免触顶） ----------
+  const QUERY_CONCURRENCY = 4;
+  let activeQueryCount = 0;
+  const queryWaiters = [];
+  /** 进入闸门：已有 QUERY_CONCURRENCY 个在飞查询时排队等待；返回释放函数 */
+  async function acquireQuerySlot() {
+    if (activeQueryCount >= QUERY_CONCURRENCY) {
+      await new Promise((resolve) => queryWaiters.push(resolve));
+    }
+    activeQueryCount += 1;
+    return () => {
+      activeQueryCount -= 1;
+      const next = queryWaiters.shift();
+      if (next) next();
+    };
+  }
+  /** 宿主 queryData 的限并发包装：所有插件查询统一走这里，撞上宿主并发上限时排队重试 */
+  async function queryDataBounded(request) {
+    for (;;) {
+      const release = await acquireQuerySlot();
+      let released = false;
+      try {
+        return await plugin.queryData(request);
+      } catch (error) {
+        if (!/data queries may run at once/i.test(error && error.message ? String(error.message) : String(error))) throw error;
+        // 宿主限流：信号量内可能混入外部占用（其他插件/窗口的查询）。先释放本槽位让排队者前进，稍后再试。
+        released = true;
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      } finally {
+        if (!released) release();
+      }
+    }
+  }
+
   // ---------- 卡片数据获取 ----------
-  async function fetchCardData(card) {
+  function cacheKeyForCard(card) {
+    return [card.id, effectiveConnectionId(card), card.database || defaultDatabase || ""].join("|");
+  }
+  /** 按卡片 id 前缀清除结果缓存（键含连接/库，需遍历匹配） */
+  function clearCardCache(cardId) {
+    for (const key of [...resultCache.keys()]) {
+      if (key === String(cardId) || key.startsWith(String(cardId) + "|")) resultCache.delete(key);
+    }
+  }
+
+  /** 会话内结果缓存：命中且未过期直接返回，force 时强制重查（F1） */
+  async function fetchCardData(card, force) {
     if (card.demo) return DEMO_RESULT;
+    const key = cacheKeyForCard(card);
+    if (!force) {
+      const hit = resultCache.get(key);
+      if (hit && Date.now() - hit.at < CACHE_TTL) return hit.data;
+    }
+    const data = await queryCardData(card);
+    resultCache.set(key, { data, at: Date.now() });
+    return data;
+  }
+
+  /** 真正执行卡片的只读查询（带宿主并发闸与错误提示） */
+  async function queryCardData(card) {
     if (!plugin.capabilities || !plugin.capabilities.dataApi) throw new Error("当前宿主不支持 host.data:read");
     const cardConnectionId = effectiveConnectionId(card);
     if (!cardConnectionId) throw new Error("卡片缺少数据源：请设置看板默认数据源（顶部下拉）或在卡片中指定");
-    return plugin.queryData({
-      connectionId: cardConnectionId,
-      database: card.database || defaultDatabase || undefined,
-      sql: card.sql,
-      maxRows: MAX_ROWS,
-    });
+    try {
+      return await queryDataBounded({
+        connectionId: cardConnectionId,
+        database: card.database || defaultDatabase || undefined,
+        sql: card.sql,
+        maxRows: MAX_ROWS,
+      });
+    } catch (error) {
+      throw new Error(describeQueryError(error, cardConnectionId));
+    }
   }
 
   function activeBoard() {
@@ -591,14 +706,19 @@
     }
   }
 
-  async function renderCard(card, cardEl) {
+  /** 渲染单张卡片；force=true 强制重查（手动刷新/定时刷新），否则命中会话缓存（F1） */
+  async function renderCard(card, cardEl, force) {
     const chartEl = cardEl.querySelector(".chart");
     const metaEl = cardEl.querySelector(".card-meta");
-    disposeChart(card.id);
-    chartEl.innerHTML = "";
+    // 复用已有 echarts 实例，避免 diff 渲染时 dispose+重建导致闪烁（F1）
+    let chart = chartInstances.get(card.id);
+    if (!chart) {
+      chart = echarts.init(chartEl, null, { renderer: "canvas" });
+      chartInstances.set(card.id, chart);
+    }
     metaEl.innerHTML = "";
     try {
-      const data = await fetchCardData(card);
+      const data = await fetchCardData(card, force);
       const cls = classify(data);
       const resolved = resolveSpec(card.spec, cls);
       const inferred = resolved || inferSpec(data, cls); // inferSpec 返回列名形式
@@ -607,9 +727,7 @@
       const option = buildOption(data, spec);
       const warnings = option._warnings || [];
       delete option._warnings;
-      const chart = echarts.init(chartEl, null, { renderer: "canvas" });
-      chart.setOption(option);
-      chartInstances.set(card.id, chart);
+      chart.setOption(option, true); // notMerge：系列/维度变化时完整替换，避免残留旧系列
 
       const badge = document.createElement("span");
       badge.className = "badge";
@@ -631,11 +749,17 @@
       sqlEl.textContent = card.demo ? "示例数据（不执行查询）" : card.sql.replace(/\s+/g, " ");
       sqlEl.title = card.demo ? "" : card.sql;
       metaEl.appendChild(sqlEl);
+      writeCardHealth(card, "ok");
     } catch (error) {
+      // 查询失败：销毁实例展示文本，下次渲染重新创建
+      chartInstances.delete(card.id);
+      chart.dispose();
+      chartEl.innerHTML = "";
       const messageEl = document.createElement("div");
       messageEl.className = "card-body-msg";
       messageEl.textContent = error.message;
       chartEl.appendChild(messageEl);
+      writeCardHealth(card, "error", error.message);
     }
   }
 
@@ -646,25 +770,32 @@
 
     const head = document.createElement("div");
     head.className = "card-head";
+    const grab = document.createElement("span");
+    grab.className = "card-grab";
+    grab.textContent = "⠿";
+    grab.title = "按住拖动卡片";
     const title = document.createElement("h2");
     title.textContent = card.title || "未命名卡片";
     title.title = card.title || "";
     const actions = document.createElement("div");
     actions.className = "card-actions";
     const actionList = [
-      ["refresh", "↻ 刷新", ""],
+      ["refresh", "↻", "强制刷新"],
+      ["export", "⤓", "导出 PNG"],
       ["delete", "✕", "danger"],
     ];
     // 示例卡片无 SQL，不提供编辑（编辑语义只对真实查询卡片成立）
-    if (!card.demo) actionList.splice(1, 0, ["edit", "编辑", ""]);
-    for (const [act, label, extraClass] of actionList) {
+    if (!card.demo) actionList.splice(1, 0, ["edit", "✎", "编辑"]);
+    for (const [act, label, tip] of actionList) {
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.act = act;
       button.textContent = label;
-      if (extraClass) button.className = extraClass;
+      button.title = tip;
+      if (tip === "danger") button.className = "danger";
       actions.appendChild(button);
     }
+    head.appendChild(grab);
     head.appendChild(title);
     head.appendChild(actions);
 
@@ -672,10 +803,18 @@
     chart.className = "chart";
     const meta = document.createElement("div");
     meta.className = "card-meta";
+    const resize = document.createElement("span");
+    resize.className = "card-resize";
+    resize.title = "拖动调整卡片高度";
 
     article.appendChild(head);
     article.appendChild(chart);
     article.appendChild(meta);
+    article.appendChild(resize);
+
+    // F5：拖拽句柄 + 右下角高度调整
+    makeDraggable(article, grab);
+    makeResizable(article, resize, card);
 
     article.addEventListener("click", async (event) => {
       const button = event.target.closest("button[data-act]");
@@ -685,13 +824,16 @@
       const act = button.dataset.act;
       if (act === "refresh") {
         button.disabled = true;
-        await renderCard(card, article);
+        await renderCard(card, article, true); // 手动刷新强制重查
         button.disabled = false;
       } else if (act === "edit") {
         openDialog(card);
+      } else if (act === "export") {
+        exportCardPng(card.id);
       } else if (act === "delete") {
         board.cards = board.cards.filter((item) => item.id !== card.id);
-        disposeChart(card.id);
+        chartInstances.delete(card.id);
+        cardEls.delete(card.id);
         await saveState();
         renderAll();
       }
@@ -699,6 +841,7 @@
     return article;
   }
 
+  /** 看板级 diff 渲染：只新增/删除/重渲染变化的卡片；未变化的卡片保留 DOM 与 echarts 实例（F1） */
   function renderAll() {
     // 看板下拉
     els.boardSelect.innerHTML = "";
@@ -721,12 +864,44 @@
       els.banner.classList.add("hidden");
     }
     els.datasource.value = boardDefault; // 与看板默认数据源保持同步（轮询替换 boards 后）
+    syncRefreshControls();
 
-    // 卡片区
-    els.cards.innerHTML = "";
-    for (const cardId of [...chartInstances.keys()]) disposeChart(cardId);
     const board = activeBoard();
     const cards = board ? board.cards : [];
+    const cardIds = new Set(cards.map((card) => card.id));
+    // 1) 删除已不在看板中的卡片 DOM 与实例
+    for (const [cardId, el] of [...cardEls.entries()]) {
+      if (cardIds.has(cardId)) continue;
+      const instance = chartInstances.get(cardId);
+      if (instance) instance.dispose();
+      chartInstances.delete(cardId);
+      renderedSnapshots.delete(cardId);
+      clearCardCache(cardId);
+      cardEls.delete(cardId);
+      el.remove();
+    }
+    // 2) diff：只处理新增/元数据变化的卡片，未变化的保留
+    for (const card of cards) {
+      const existing = cardEls.get(card.id);
+      const snapshot = renderedSnapshots.get(card.id);
+      const key = JSON.stringify({ title: card.title, sql: card.sql, spec: card.spec, database: card.database, connectionId: card.connectionId });
+      if (existing && snapshot === key) continue; // 元数据未变：不动 DOM、不重查
+      if (existing) {
+        clearCardCache(card.id); // 元数据变化：旧缓存失效，重查
+        const instance = chartInstances.get(card.id);
+        if (instance) {
+          instance.dispose();
+          chartInstances.delete(card.id);
+        }
+      }
+      const el = cardElement(card);
+      els.cards.appendChild(el);
+      cardEls.set(card.id, el);
+      if (existing) existing.remove(); // 元数据变化：旧 DOM 换新
+      renderCard(card, el);
+      renderedSnapshots.set(card.id, key);
+    }
+    // 3) 空态
     els.empty.classList.toggle("hidden", cards.length > 0);
     els.cards.classList.toggle("hidden", cards.length === 0);
     if (cards.length === 0) {
@@ -734,12 +909,210 @@
       els.emptyHint.textContent =
         "点击下方「+ 添加卡片」写一条只读 SQL，智能推断会自动选择图表类型；也可以先「添加示例卡片」看看效果。";
     }
-    for (const card of cards) {
-      const el = cardElement(card);
-      els.cards.appendChild(el);
-      renderCard(card, el);
+    updateGridLayout();
+    scheduleBoardRefresh();
+  }
+  // ---------- F3：卡片 PNG 导出 ----------
+  function exportCardPng(cardId) {
+    const chart = chartInstances.get(cardId);
+    if (!chart) {
+      setStatus("图表尚未渲染，无法导出");
+      return;
+    }
+    const url = chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#fff" });
+    const a = document.createElement("a");
+    a.href = url;
+    const card = (activeBoard() && activeBoard().cards.find((item) => item.id === cardId)) || null;
+    a.download = (card && card.title ? card.title : "chart") + ".png";
+    a.click();
+    setStatus("已导出 PNG");
+  }
+
+  // ---------- F5：网格布局（动态列数与卡片网格位） ----------
+  function computeGridCols() {
+    const width = els.cards.clientWidth || 800;
+    return Math.max(1, Math.floor((width + GRID_GAP) / (MIN_COL_WIDTH + GRID_GAP)));
+  }
+
+  function applyCardPosition(card, el) {
+    const { x, y, w, h } = card;
+    el.style.setProperty("--x", x);
+    el.style.setProperty("--y", y);
+    el.style.setProperty("--w", w);
+    el.style.setProperty("--h", h);
+  }
+
+  /** 只给显式坐标的卡片应用网格位；新卡片走 CSS Grid 自动排布，不动旧数据 */
+  function updateGridLayout() {
+    for (const card of (activeBoard() && activeBoard().cards) || []) {
+      const el = cardEls.get(card.id);
+      if (!el) continue;
+      if (card.x !== undefined && card.y !== undefined && card.w !== undefined && card.h !== undefined) {
+        applyCardPosition(card, el);
+      } else {
+        el.style.removeProperty("--x");
+        el.style.removeProperty("--y");
+        el.style.removeProperty("--w");
+        el.style.removeProperty("--h");
+      }
     }
   }
+
+  // ---------- F5：指针拖拽与高度调整（原生实现，零依赖） ----------
+  /** 首次交互前补齐卡片网格坐标：无坐标的旧卡/新卡按当前 DOM 位置换算落点 */
+  function ensureCardLayout(card, article) {
+    if (card.x !== undefined && card.y !== undefined && card.w !== undefined && card.h !== undefined) return;
+    const cardsRect = els.cards.getBoundingClientRect();
+    const rect = article.getBoundingClientRect();
+    const cols = computeGridCols();
+    const colWidth = (els.cards.clientWidth - (cols - 1) * GRID_GAP) / cols;
+    card.x = Math.max(0, Math.round((rect.left - cardsRect.left) / (colWidth + GRID_GAP)));
+    card.y = Math.max(0, Math.round((rect.top - cardsRect.top) / (CARD_BASE_HEIGHT + GRID_GAP)));
+    card.w = Math.max(MIN_CARD_W, Math.min(typeof card.w === "number" ? card.w : DEFAULT_CARD_W, cols));
+    card.h = Math.max(MIN_CARD_H, Math.min(typeof card.h === "number" ? card.h : DEFAULT_CARD_H, MAX_CARD_H));
+  }
+
+  function makeDraggable(article, grab) {
+    let startX = 0;
+    let startY = 0;
+    let originX = 0;
+    let originY = 0;
+    let dragging = false;
+
+    grab.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      const card = activeBoard() && activeBoard().cards.find((item) => item.id === article.dataset.id);
+      if (!card) return;
+      ensureCardLayout(card, article); // 首次拖拽前初始化网格坐标
+      dragging = true;
+      startX = event.clientX;
+      startY = event.clientY;
+      originX = card.x;
+      originY = card.y;
+      article.classList.add("dragging");
+      grab.setPointerCapture(event.pointerId);
+    });
+
+    grab.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      const card = activeBoard() && activeBoard().cards.find((item) => item.id === article.dataset.id);
+      if (!card) return;
+      const cols = computeGridCols();
+      const colWidth = (els.cards.clientWidth - (cols - 1) * GRID_GAP) / cols;
+      const cellHeight = CARD_BASE_HEIGHT + GRID_GAP;
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      const nx = Math.max(0, Math.min(cols - card.w, originX + Math.round(dx / (colWidth + GRID_GAP))));
+      const ny = Math.max(0, originY + Math.round(dy / cellHeight));
+      card.x = nx;
+      card.y = ny;
+      applyCardPosition(card, article);
+    });
+
+    const endDrag = async (event) => {
+      if (!dragging) return;
+      dragging = false;
+      article.classList.remove("dragging");
+      try {
+        grab.releasePointerCapture(event.pointerId);
+      } catch {
+        // 指针未捕获时忽略
+      }
+      const card = activeBoard() && activeBoard().cards.find((item) => item.id === article.dataset.id);
+      if (card) await saveState();
+    };
+    grab.addEventListener("pointerup", endDrag);
+    grab.addEventListener("pointercancel", endDrag);
+  }
+
+  function makeResizable(article, handle, card) {
+    let startY = 0;
+    let originH = 0;
+    let resizing = false;
+    handle.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      // 首次调整前也补齐坐标：resize 落盘需要 x/y 一起持久化
+      ensureCardLayout(card, article);
+      resizing = true;
+      startY = event.clientY;
+      originH = card.h;
+      handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (!resizing) return;
+      const cellHeight = CARD_BASE_HEIGHT + GRID_GAP;
+      card.h = Math.max(MIN_CARD_H, Math.min(MAX_CARD_H, originH + Math.round((event.clientY - startY) / cellHeight)));
+      applyCardPosition(card, article);
+    });
+    const endResize = async (event) => {
+      if (!resizing) return;
+      resizing = false;
+      try {
+        handle.releasePointerCapture(event.pointerId);
+      } catch {
+        // 忽略
+      }
+      await saveState();
+    };
+    handle.addEventListener("pointerup", endResize);
+    handle.addEventListener("pointercancel", endResize);
+  }
+
+  // ---------- F2：定时刷新控件与调度 ----------
+
+  function syncRefreshControls() {
+    if (uiRefreshCustom) return; // 用户正在编辑自定义间隔：不覆盖输入框与下拉
+    const board = activeBoard();
+    if (!board) return;
+    const seconds = Number(board.refreshInterval) || 0;
+    const hasPreset = seconds === 0 || REFRESH_PRESETS.includes(seconds); // 0（不自动刷新）也是预设档
+    els.refreshSelect.value = hasPreset ? String(seconds) : "custom";
+    els.refreshCustom.classList.toggle("hidden", hasPreset);
+    els.refreshCustom.value = hasPreset ? "" : String(seconds || "");
+  }
+
+  function boardRefreshSeconds() {
+    const board = activeBoard();
+    if (!board) return 0;
+    const preset = Number(els.refreshSelect.value) || 0;
+    if (preset > 0) return preset;
+    if (els.refreshSelect.value === "custom") {
+      const custom = Number(els.refreshCustom.value);
+      return Number.isFinite(custom) && custom >= 10 ? Math.round(custom) : 0;
+    }
+    return 0;
+  }
+
+  /** 刷新整个活动看板（强制重查全部卡片，跳过 TTL 缓存） */
+  async function refreshActiveBoard() {
+    const board = activeBoard();
+    if (!board) return;
+    for (const card of board.cards) {
+      const el = cardEls.get(card.id);
+      if (el) await renderCard(card, el, true);
+    }
+  }
+
+  /** 按看板 refreshInterval 重建定时器（幂等；0 关闭）。
+   * 轮询每 2s 触发 renderAll → scheduleBoardRefresh，若看板或间隔未变化则跳过，
+   * 避免每次 clearInterval+setInterval 导致定时刷新永远到不了点。 */
+  function scheduleBoardRefresh() {
+    const seconds = boardRefreshSeconds();
+    const key = activeBoardId + "|" + seconds;
+    if (key === scheduledRefreshKey) return;
+    scheduledRefreshKey = key;
+    if (refreshTick) {
+      clearInterval(refreshTick);
+      refreshTick = null;
+    }
+    if (seconds > 0) {
+      refreshTick = setInterval(() => {
+        refreshActiveBoard().catch(() => {});
+      }, seconds * 1000);
+    }
+  }
+
 
   // ---------- 卡片对话框 ----------
   function fillSelect(select, names, selectedName, allowEmpty) {
@@ -827,6 +1200,110 @@
     updatePreview();
   }
 
+  // ---------- Chat 模式：宿主 AI 生成 SQL ----------
+  let aiModel = null; // { configId, model } 默认模型
+  let chatMode = "sql"; // "sql" | "chat"
+  let aiBusy = false;
+
+  /** 能力探测：宿主需 host.ai + capabilities.aiCompletion + listModels/generateText */
+  async function refreshAiAvailability() {
+    const caps = plugin.capabilities || {};
+    const ai = plugin.ai;
+    const available = !!(caps.ai && caps.aiCompletion && ai && typeof ai.listModels === "function" && typeof ai.generateText === "function");
+    els.btnGenerateSql.disabled = !available || aiBusy;
+    if (!available) {
+      aiModel = null;
+      els.aiHint.textContent = "当前宿主不支持 AI 生成 SQL：请升级 DBX 或在设置中配置 AI 模型。";
+      return false;
+    }
+    try {
+      const models = (await ai.listModels()) || [];
+      aiModel = models.find((item) => item && item.isDefault) || models[0] || null;
+      if (!aiModel) {
+        els.btnGenerateSql.disabled = true;
+        els.aiHint.textContent = "宿主未提供可用 AI 模型：请先在 DBX 设置中配置 API 模型。";
+        return false;
+      }
+      els.aiHint.textContent = `模型：${aiModel.name || aiModel.model}（宿主会在发送前弹确认）`;
+      return true;
+    } catch (error) {
+      aiModel = null;
+      els.btnGenerateSql.disabled = true;
+      els.aiHint.textContent = "读取 AI 模型失败：" + (error && error.message ? error.message : String(error));
+      return false;
+    }
+  }
+
+  function setChatMode(mode) {
+    chatMode = mode;
+    els.modeSql.classList.toggle("hidden", mode !== "sql");
+    els.modeChat.classList.toggle("hidden", mode !== "chat");
+    els.tabSql.classList.toggle("active", mode === "sql");
+    els.tabChat.classList.toggle("active", mode === "chat");
+    els.dlgHint.textContent = "";
+  }
+
+  function buildSqlPrompt(description) {
+    const dialect = context.dbType || datasourceOptions.find((item) => item.id === (els.fConnection.value || effectiveConnectionId(null)))?.dbType || "通用 SQL";
+    return [
+      `数据库方言：${dialect}`,
+      "用户想看的数据图表：" + description.trim(),
+      "请只输出一条 DBX 可执行的只读 SELECT 或 WITH 查询语句，不要解释、不要 markdown 代码围栏、不要分号以外的多语句。",
+      "输出必须是单条 SQL 文本本身。",
+    ].join("\n");
+  }
+
+  /** 清洗 AI 文本：去 markdown 围栏、截取第一条 SELECT/WITH、校验只读 */
+  function extractSql(text) {
+    let cleaned = String(text || "").trim();
+    const fence = /```(?:sql)?\s*([\s\S]*?)```/i.exec(cleaned);
+    if (fence) cleaned = fence[1].trim();
+    const match = /\b(select|with)\b[\s\S]*/i.exec(cleaned);
+    if (!match) throw new Error("AI 未返回可识别的 SELECT/WITH 查询。");
+    let sql = match[0].trim();
+    const semi = sql.indexOf(";");
+    if (semi >= 0) sql = sql.slice(0, semi).trim();
+    if (!/^(select|with)\b/i.test(sql)) throw new Error("生成的 SQL 不是只读 SELECT/WITH，已拒绝。");
+    return sql;
+  }
+
+  async function generateSqlFromChat() {
+    if (aiBusy) return;
+    const description = els.fChat.value.trim();
+    if (!description) {
+      els.aiHint.textContent = "请先描述你想看的图表。";
+      return;
+    }
+    if (!aiModel || !plugin.ai || typeof plugin.ai.generateText !== "function") {
+      await refreshAiAvailability();
+      if (!aiModel) return;
+    }
+    aiBusy = true;
+    els.btnGenerateSql.disabled = true;
+    const original = els.btnGenerateSql.textContent;
+    els.btnGenerateSql.textContent = "生成中…";
+    els.aiHint.textContent = "生成中…（宿主会弹出确认，请在宿主窗口确认）";
+    try {
+      const text = await plugin.ai.generateText({
+        configId: aiModel.configId,
+        model: aiModel.model,
+        prompt: buildSqlPrompt(description),
+      });
+      const sql = extractSql(text);
+      els.fSql.value = sql;
+      setChatMode("sql");
+      els.dlgHint.textContent = "已生成 SQL，请检查后点「查询并智能生成」。";
+      els.aiHint.textContent = "";
+    } catch (error) {
+      els.aiHint.textContent = "生成失败：" + (error && error.message ? error.message : String(error));
+    } finally {
+      aiBusy = false;
+      els.btnGenerateSql.textContent = original;
+      if (aiModel) refreshAiAvailability().catch(() => {});
+      else els.btnGenerateSql.disabled = true;
+    }
+  }
+
   function openDialog(card) {
     dialogState.editingId = card ? card.id : null;
     dialogState.previewData = null;
@@ -855,6 +1332,9 @@
     els.previewWrap.classList.remove("show");
     els.dlgHint.textContent = "";
     els.btnQuery.disabled = false;
+    els.fChat.value = "";
+    setChatMode("sql");
+    refreshAiAvailability().catch(() => {}); // 异步探测，不阻塞对话框打开
     els.dialog.showModal();
   }
 
@@ -868,17 +1348,25 @@
       els.dlgHint.textContent = "当前宿主不支持 host.data:read（capabilities.dataApi=false）。";
       return;
     }
-    const queryConnectionId = effectiveConnectionId(null);
+    // 对话框「数据源」下拉优先：用户在对话框里选的连接应同时用于本次查询（与保存后卡片取 effectiveConnectionId 落盘一致）
+    const queryConnectionId = els.fConnection.value || effectiveConnectionId(null);
     if (!queryConnectionId) {
       els.dlgHint.textContent = "请先设置看板默认数据源，或在卡片中指定数据源。";
       return;
     }
+    const queryConn = datasourceOptions.find((item) => item.id === queryConnectionId);
+    if (queryConn && queryConn.connected === false) {
+      els.dlgHint.textContent = `连接「${queryConn.name || queryConnectionId}」当前未打开：请先点「取消」关闭本窗口，回到左侧连接树双击打开该连接，再重新「查询并智能生成」。`;
+      return;
+    }
+    // 数据库名以用户在对话框里填的为准
+    const queryDatabase = els.fDatabase.value.trim() || defaultDatabase || undefined;
     els.btnQuery.disabled = true;
     els.dlgHint.textContent = "查询中…（首次会对该连接弹出授权确认）";
     try {
-      const data = await plugin.queryData({
+      const data = await queryDataBounded({
         connectionId: queryConnectionId,
-        database: els.fDatabase.value.trim() || defaultDatabase || undefined,
+        database: queryDatabase,
         sql,
         maxRows: MAX_ROWS,
       });
@@ -888,7 +1376,7 @@
       const summary = `返回 ${data.rows.length} 行` + (data.elapsedMs ? `，耗时 ${data.elapsedMs}ms` : "") + (data.truncated ? "（已截断）" : "");
       els.dlgHint.textContent = previousHint ? `${summary}；${previousHint}` : summary;
     } catch (error) {
-      els.dlgHint.textContent = error.message;
+      els.dlgHint.textContent = describeQueryError(error, queryConnectionId);
     } finally {
       els.btnQuery.disabled = false;
     }
@@ -932,7 +1420,13 @@
   // ---------- 看板操作 ----------
   async function createBoard() {
     const name = "看板 " + (boards.length + 1);
-    const board = { id: uid(), name, defaultConnectionId: "", cards: [] };
+    const current = activeBoard();
+    const board = {
+      id: uid(),
+      name,
+      defaultConnectionId: (current && current.defaultConnectionId) || "",
+      cards: [],
+    };
     boards.push(board);
     activeBoardId = board.id;
     await saveState();
@@ -983,6 +1477,42 @@
       await saveState();
       renderAll();
     });
+    els.refreshSelect.addEventListener("change", async () => {
+      const board = activeBoard();
+      if (!board) return;
+      if (els.refreshSelect.value === "custom") {
+        // 进入自定义输入编辑态：不落盘，等待用户在输入框确认
+        uiRefreshCustom = true;
+        els.refreshCustom.classList.remove("hidden");
+        els.refreshCustom.focus();
+        return;
+      }
+      uiRefreshCustom = false;
+      board.refreshInterval = Number(els.refreshSelect.value) || 0;
+      await saveState();
+      renderAll();
+    });
+    els.refreshCustom.addEventListener("change", async () => {
+      const board = activeBoard();
+      if (!board) return;
+      const value = Number(els.refreshCustom.value);
+      uiRefreshCustom = false;
+      if (Number.isFinite(value) && value >= 10) {
+        board.refreshInterval = Math.round(value);
+      } else {
+        board.refreshInterval = 0;
+        els.refreshCustom.value = "";
+      }
+      await saveState();
+      renderAll();
+    });
+    els.refreshCustom.addEventListener("blur", () => {
+      // 输入框失焦但未确认（如点击别处）：退出编辑态，恢复控件显示
+      if (uiRefreshCustom) {
+        uiRefreshCustom = false;
+        syncRefreshControls();
+      }
+    });
     els.newBoard.addEventListener("click", createBoard);
     els.deleteBoard.addEventListener("click", deleteBoard);
     els.renameBoard.addEventListener("click", async () => {
@@ -1031,6 +1561,12 @@
       await saveState();
       renderAll();
     });
+    els.tabSql.addEventListener("click", () => setChatMode("sql"));
+    els.tabChat.addEventListener("click", () => {
+      setChatMode("chat");
+      refreshAiAvailability().catch(() => {});
+    });
+    els.btnGenerateSql.addEventListener("click", generateSqlFromChat);
     els.btnQuery.addEventListener("click", queryForDialog);
     els.dlgCancel.addEventListener("click", () => els.dialog.close());
     els.dlgSave.addEventListener("click", saveDialogCard);
@@ -1153,61 +1689,142 @@
       return;
     }
     const matches = collectMatchingBoards(sourceConnectionId);
+
+    /** 填充看板库/看板下拉并绑定「添加到看板」；preferredBoardId 让引导动作后自动选中刚建/刚改的看板 */
+    function setupResultBoards(available, preferredBoardId) {
+      const activeId = typeof v2State.activeWorkspaceId === "string" ? v2State.activeWorkspaceId : "";
+      const preferredMatch = preferredBoardId
+        ? available.find((match) => match.boards.some((board) => board.id === preferredBoardId))
+        : null;
+      const selected = preferredMatch || available.find((match) => match.wsId === activeId) || available[0];
+      els.rvWorkspace.innerHTML = "";
+      for (const match of available) {
+        const option = document.createElement("option");
+        option.value = match.wsId;
+        option.textContent = match.ws.name || match.wsId;
+        els.rvWorkspace.appendChild(option);
+      }
+      els.rvWorkspace.value = selected.wsId;
+      const fillBoards = () => {
+        const target = available.find((match) => match.wsId === els.rvWorkspace.value) || available[0];
+        els.rvBoard.innerHTML = "";
+        for (const board of target.boards) {
+          const option = document.createElement("option");
+          option.value = board.id;
+          option.textContent = board.name;
+          els.rvBoard.appendChild(option);
+        }
+        const preferred =
+          (preferredBoardId && target.boards.find((board) => board.id === preferredBoardId)) ||
+          target.boards.find((board) => board.id === target.ws.activeBoardId) ||
+          target.boards[0];
+        els.rvBoard.value = preferred ? preferred.id : "";
+      };
+      fillBoards();
+      els.rvWorkspace.onchange = fillBoards;
+      els.rvAdd.onclick = async () => {
+        const target = available.find((match) => match.wsId === els.rvWorkspace.value) || available[0];
+        const board = target.boards.find((item) => item.id === els.rvBoard.value) || target.boards[0];
+        if (!board || els.rvAdd.disabled) return;
+        els.rvAdd.disabled = true;
+        if (!Array.isArray(board.cards)) board.cards = [];
+        board.cards.push({
+          id: uid(),
+          title: els.rvTitle.value.trim() || "查询图表",
+          sql,
+          database,
+          connectionId: sourceConnectionId, // 固定绑定结果连接：与看板默认数据源严格同源
+          spec,
+          createdBy: "result-view",
+        });
+        try {
+          // 只写 boards；activeWorkspaceId / activeBoardId 归看板工作台所有，此处不动
+          await plugin.storage.set(STORE_KEY, v2State);
+        } catch (error) {
+          board.cards.pop();
+          els.rvAdd.disabled = false;
+          els.rvStatus.textContent = "保存失败：" + error.message;
+          return;
+        }
+        els.rvStatus.textContent = `已添加到「${target.ws.name || target.wsId} / ${board.name}」，打开对应看板约 2 秒内自动出现。`;
+      };
+    }
+
     if (matches.length === 0) {
-      els.rvStatus.textContent = "当前查询连接没有默认数据源匹配的看板：请先在目标看板库顶部把默认数据源设为该连接。";
+      // 无匹配：结果视图内闭环修复，不必去工作台手动配数据源
+      els.rvOnboard.classList.remove("hidden");
       els.rvAdd.disabled = true;
-      return;
-    }
-    const activeId = typeof v2State.activeWorkspaceId === "string" ? v2State.activeWorkspaceId : "";
-    const selected = matches.find((match) => match.wsId === activeId) || matches[0];
-    els.rvWorkspace.innerHTML = "";
-    for (const match of matches) {
-      const option = document.createElement("option");
-      option.value = match.wsId;
-      option.textContent = match.ws.name || match.wsId;
-      els.rvWorkspace.appendChild(option);
-    }
-    els.rvWorkspace.value = selected.wsId;
-    const fillBoards = () => {
-      const target = matches.find((match) => match.wsId === els.rvWorkspace.value) || matches[0];
-      els.rvBoard.innerHTML = "";
-      for (const board of target.boards) {
+      els.rvStatus.textContent = "当前查询连接暂无匹配看板，请在下方选择一种方式。";
+      const activeWsId =
+        typeof v2State.activeWorkspaceId === "string" && v2State.workspaces[v2State.activeWorkspaceId]
+          ? v2State.activeWorkspaceId
+          : DEFAULT_WORKSPACE_ID;
+      const workspace = v2State.workspaces[activeWsId];
+      // (b) 只列空看板，避免改已有卡片的缺省连接
+      const emptyBoards = (workspace && Array.isArray(workspace.boards) ? workspace.boards : []).filter(
+        (board) => board && (!Array.isArray(board.cards) || board.cards.length === 0)
+      );
+      els.rvEmptyBoard.innerHTML = "";
+      for (const board of emptyBoards) {
         const option = document.createElement("option");
         option.value = board.id;
         option.textContent = board.name;
-        els.rvBoard.appendChild(option);
+        els.rvEmptyBoard.appendChild(option);
       }
-      const preferred = target.boards.find((board) => board.id === target.ws.activeBoardId) || target.boards[0];
-      els.rvBoard.value = preferred.id;
-    };
-    fillBoards();
-    els.rvWorkspace.addEventListener("change", fillBoards);
-    els.rvAdd.addEventListener("click", async () => {
-      const target = matches.find((match) => match.wsId === els.rvWorkspace.value) || matches[0];
-      const board = target.boards.find((item) => item.id === els.rvBoard.value) || target.boards[0];
-      if (els.rvAdd.disabled) return;
-      els.rvAdd.disabled = true;
-      if (!Array.isArray(board.cards)) board.cards = [];
-      board.cards.push({
-        id: uid(),
-        title: els.rvTitle.value.trim() || "查询图表",
-        sql,
-        database,
-        connectionId: sourceConnectionId, // 固定绑定结果连接：与看板默认数据源严格同源
-        spec,
-        createdBy: "result-view",
-      });
-      try {
-        // 只写 boards；activeWorkspaceId / activeBoardId 归看板工作台所有，此处不动
-        await plugin.storage.set(STORE_KEY, v2State);
-      } catch (error) {
-        board.cards.pop();
-        els.rvAdd.disabled = false;
-        els.rvStatus.textContent = "保存失败：" + error.message;
-        return;
-      }
-      els.rvStatus.textContent = `已添加到「${target.ws.name || target.wsId} / ${board.name}」，打开对应看板约 2 秒内自动出现。`;
-    });
+      els.rvAdoptBoard.disabled = emptyBoards.length === 0;
+
+      // 动作完成后：重新收集匹配、隐藏引导、复用同一填充/添加流程并自动选中目标看板
+      const finish = async (boardId) => {
+        const next = collectMatchingBoards(sourceConnectionId);
+        if (next.length === 0) {
+          els.rvStatus.textContent = "操作后仍无匹配看板，请重试或检查连接 id。";
+          return;
+        }
+        els.rvOnboard.classList.add("hidden");
+        els.rvStatus.textContent = "";
+        setupResultBoards(next, boardId);
+      };
+
+      els.rvNewBoard.onclick = async () => {
+        let ws = v2State.workspaces[activeWsId];
+        if (!ws || typeof ws !== "object") {
+          ws = { name: DEFAULT_WORKSPACE_NAME, activeBoardId: "", boards: [] };
+          v2State.workspaces[activeWsId] = ws;
+        }
+        if (!Array.isArray(ws.boards)) ws.boards = [];
+        const board = { id: uid(), name: "查询看板", defaultConnectionId: sourceConnectionId, cards: [] };
+        ws.boards.push(board);
+        ws.activeBoardId = board.id;
+        try {
+          await plugin.storage.set(STORE_KEY, v2State);
+        } catch (error) {
+          els.rvStatus.textContent = "创建看板失败：" + error.message;
+          return;
+        }
+        await finish(board.id);
+      };
+
+      els.rvAdoptBoard.onclick = async () => {
+        const boardId = els.rvEmptyBoard.value;
+        const ws = v2State.workspaces[activeWsId];
+        const board = ws && Array.isArray(ws.boards) ? ws.boards.find((item) => item.id === boardId) : null;
+        if (!board) {
+          els.rvStatus.textContent = "请先选择一个空看板。";
+          return;
+        }
+        board.defaultConnectionId = sourceConnectionId;
+        try {
+          await plugin.storage.set(STORE_KEY, v2State);
+        } catch (error) {
+          els.rvStatus.textContent = "设置默认数据源失败：" + error.message;
+          return;
+        }
+        await finish(board.id);
+      };
+      return;
+    }
+
+    setupResultBoards(matches);
   }
   init().catch((error) => setStatus("初始化失败：" + error.message));
 })();

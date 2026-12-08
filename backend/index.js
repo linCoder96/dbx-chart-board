@@ -10,10 +10,10 @@ const os = require("node:os");
 const readline = require("node:readline");
 
 const PLUGIN_ID = "com.dnl.dbx-chart-board";
-const PLUGIN_VERSION = "0.2.0";
+const PLUGIN_VERSION = "0.2.2";
 const STORE_KEY = "chart-board:v2";
 const DEFAULT_WORKSPACE_ID = "default";
-const DEFAULT_WORKSPACE_NAME = "默认看板库";
+const DEFAULT_WORKSPACE_NAME = "本地看板库";
 const DATA_DIR = process.env.DBX_PLUGIN_DATA_DIR || path.join(os.homedir(), ".dbx-dev", "chart-board-backend");
 const STORAGE_FILE = path.join(DATA_DIR, "ui-storage.json");
 const CHART_TYPES = new Set(["bar", "line", "area", "pie", "scatter"]);
@@ -69,6 +69,7 @@ function ensureWorkspace(store, workspaceId) {
     workspace = { name: id === DEFAULT_WORKSPACE_ID ? DEFAULT_WORKSPACE_NAME : id, activeBoardId: "", boards: [] };
     v2.workspaces[id] = workspace;
   }
+  if (id === DEFAULT_WORKSPACE_ID && workspace.name === "默认看板库") workspace.name = DEFAULT_WORKSPACE_NAME; // 存量 default 库改名（UI 打开时同步）
   if (typeof workspace.activeBoardId !== "string") workspace.activeBoardId = "";
   if (!Array.isArray(workspace.boards)) workspace.boards = [];
   if (workspace.boards.length === 0) {
@@ -172,18 +173,18 @@ function toolResult(text, isError = false) {
 const TOOLS = [
   {
     name: "list_boards",
-    description: "列出当前激活看板库中的看板和卡片，以及全部看板库清单；用于确认当前看板状态。",
+    description: "列出当前激活看板库中的看板和卡片，以及全部看板库清单；用于确认当前看板状态。每张卡片可能带 health 字段：{state:'ok'|'error', reason?:string, at:number}。health 由打开的工作台在渲染卡片后写入——无 health 表示新卡尚未在工作台渲染，ok 表示出图成功，error 且 reason 说明失败原因（如连接未打开、SQL 错误、缺少数值列）。Agent 加卡后应调用本工具自检：发现 error 时用 update_card 修正，或提醒用户先打开相应数据库连接。",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true },
   },
   {
     name: "add_card",
     description:
-      "向 DBX 对话图表看板添加一张数据卡片。先通过 dbx_execute_query 查询数据，再按数据形状给出 spec：日期维度→line，文本维度→bar，两个数值列→scatter，占比→pie。卡片缺省跟随看板默认数据源，可用 connectionId 覆盖。",
+      "向 DBX 对话图表看板添加一张数据卡片。先通过 dbx_execute_query 查询数据，再按数据形状给出 spec：日期维度→line，文本维度→bar，两个数值列→scatter，占比→pie。卡片缺省跟随看板默认数据源，可用 connectionId 覆盖。重复添加同标题同 SQL 的卡片会提示已存在并返回原 cardId，不会产生重复卡片。",
     inputSchema: {
       type: "object",
       properties: {
-        workspaceId: { type: "string", description: "目标看板库（ChatBoard 连接 id），缺省为当前激活看板库" },
+        workspaceId: { type: "string", description: "目标看板库（连接 id），缺省为当前激活看板库" },
         database: { type: "string", description: "可选：数据库名，留空用连接默认库" },
         boardId: { type: "string", description: "可选：目标看板 ID，默认当前激活看板" },
         connectionId: { type: "string", description: "可选：覆盖卡片数据源连接；缺省跟随看板默认数据源" },
@@ -207,6 +208,71 @@ const TOOLS = [
     annotations: { readOnlyHint: false },
   },
   {
+    name: "update_card",
+    description:
+      "修改一张已存在卡片的标题/SQL/数据源/图表规格（按 cardId 定位，全看板库查找）。至少提供一个要修改的字段，未提供的字段保持不变。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cardId: { type: "string", description: "要修改的卡片 ID，可用 list_boards 获取" },
+        boardId: { type: "string", description: "可选：修改时将卡片移动到目标看板（boardId 必须是当前看板库内的看板）" },
+        title: { type: "string", description: "可选：新标题" },
+        sql: { type: "string", description: "可选：新 SQL（只读 SELECT）" },
+        database: { type: "string", description: "可选：数据库名" },
+        connectionId: { type: "string", description: "可选：覆盖卡片数据源连接；空串表示跟随看板默认数据源" },
+        spec: {
+          type: "object",
+          description: "可选图表规格（与 add_card 同结构），提供时整体替换",
+          properties: {
+            type: { type: "string", enum: ["bar", "line", "area", "pie", "scatter"] },
+            dimension: { type: "array", items: { type: "string" } },
+            metrics: { type: "array", items: { type: "string" } },
+            breakdown: { type: "string" },
+            stack: { type: "string", enum: ["none", "stacked", "normalized"] },
+          },
+        },
+      },
+      required: ["cardId"],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: "create_board",
+    description: "在目标看板库中新建一个看板并设为激活（新增卡片缺省落入该看板）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: { type: "string", description: "目标看板库（连接 id），缺省为当前激活看板库" },
+        name: { type: "string", description: "看板名称" },
+      },
+      required: ["name"],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: "rename_board",
+    description: "重命名一张看板（按 boardId 定位，全看板库查找）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        boardId: { type: "string", description: "看板 ID，可用 list_boards 获取" },
+        name: { type: "string", description: "新看板名称" },
+      },
+      required: ["boardId", "name"],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
+    name: "remove_board",
+    description: "删除一张看板及其全部卡片（按 boardId 定位，全看板库查找）。删除后看板库至少保留一个看板。",
+    inputSchema: {
+      type: "object",
+      properties: { boardId: { type: "string", description: "要删除的看板 ID" } },
+      required: ["boardId"],
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
     name: "remove_card",
     description: "从对话图表看板删除一张卡片（按 cardId）。",
     inputSchema: {
@@ -217,6 +283,33 @@ const TOOLS = [
     annotations: { readOnlyHint: false },
   },
 ];
+
+/** 遍历全部看板库，定位某看板；返回 { workspace, board } 或 null */
+function findBoardEverywhere(store, boardId) {
+  const workspaces = store[STORE_KEY] && store[STORE_KEY].workspaces;
+  if (!workspaces || typeof workspaces !== "object") return null;
+  for (const workspace of Object.values(workspaces)) {
+    if (!workspace || !Array.isArray(workspace.boards)) continue;
+    const board = workspace.boards.find((item) => item && item.id === boardId);
+    if (board) return { workspace, board };
+  }
+  return null;
+}
+
+/** 遍历全部看板库，定位某卡片；返回 { workspace, board, card } 或 null */
+function findCardEverywhere(store, cardId) {
+  const workspaces = store[STORE_KEY] && store[STORE_KEY].workspaces;
+  if (!workspaces || typeof workspaces !== "object") return null;
+  for (const workspace of Object.values(workspaces)) {
+    if (!workspace || !Array.isArray(workspace.boards)) continue;
+    for (const board of workspace.boards) {
+      if (!board || !Array.isArray(board.cards)) continue;
+      const card = board.cards.find((item) => item && item.id === cardId);
+      if (card) return { workspace, board, card };
+    }
+  }
+  return null;
+}
 
 function callTool(tool, args = {}) {
   const store = readStore();
@@ -270,6 +363,29 @@ function callTool(tool, args = {}) {
         board = workspace.boards.find((item) => item.id === workspace.activeBoardId) || workspace.boards[0];
       }
     }
+    // 幂等：同看板内已存在同标题同 SQL 的卡片时直接返回，不重复添加
+    const existing =
+      Array.isArray(board.cards) &&
+      board.cards.find((item) => item && item.title === title && item.sql === sql);
+    if (existing) {
+      return toolResult(
+        JSON.stringify(
+          {
+            ok: true,
+            duplicated: true,
+            workspaceId: targetWorkspaceId,
+            workspaceName: workspace.name,
+            boardId: board.id,
+            boardName: board.name,
+            cardId: existing.id,
+            title: existing.title,
+            message: "已存在同标题同 SQL 的卡片（cardId=" + existing.id + "），未重复添加；可改用 update_card 修改。",
+          },
+          null,
+          2
+        )
+      );
+    }
     if (!Array.isArray(board.cards)) board.cards = [];
     const card = {
       id: uid(),
@@ -299,6 +415,126 @@ function callTool(tool, args = {}) {
         2
       )
     );
+  }
+
+  if (tool === "create_board") {
+    const name = String(args.name || "").trim();
+    if (!name) throw new Error("name 不能为空");
+    const targetWorkspaceId =
+      typeof args.workspaceId === "string" && args.workspaceId
+        ? args.workspaceId
+        : activeWorkspaceIdOf(store[STORE_KEY]);
+    const workspace = ensureWorkspace(store, targetWorkspaceId);
+    const board = { id: uid(), name, defaultConnectionId: "", cards: [] };
+    workspace.boards.push(board);
+    workspace.activeBoardId = board.id;
+    saveBoards(store);
+    return toolResult(
+      JSON.stringify(
+        {
+          ok: true,
+          workspaceId: targetWorkspaceId,
+          boardId: board.id,
+          boardName: board.name,
+          message: "看板「" + name + "」已创建并设为激活，新增卡片缺省写入该看板。",
+        },
+        null,
+        2
+      )
+    );
+  }
+
+  if (tool === "rename_board") {
+    const boardId = String(args.boardId || "");
+    const name = String(args.name || "").trim();
+    if (!boardId || !name) throw new Error("boardId 和 name 不能为空");
+    const found = findBoardEverywhere(store, boardId);
+    if (!found) throw new Error(`未找到看板: ${boardId}`);
+    found.board.name = name;
+    saveBoards(store);
+    return toolResult(JSON.stringify({ ok: true, boardId, boardName: name }, null, 2));
+  }
+
+  if (tool === "remove_board") {
+    const boardId = String(args.boardId || "");
+    if (!boardId) throw new Error("boardId 不能为空");
+    const found = findBoardEverywhere(store, boardId);
+    if (!found) throw new Error(`未找到看板: ${boardId}`);
+    const { workspace, board } = found;
+    workspace.boards = workspace.boards.filter((item) => item.id !== boardId);
+    // 看板库至少保留一个看板，删除后残留 activeBoardId 指向被删看板时校准
+    if (workspace.boards.length === 0) {
+      workspace.boards.push({ id: uid(), name: "我的看板", defaultConnectionId: "", cards: [] });
+    }
+    if (workspace.activeBoardId === boardId) workspace.activeBoardId = workspace.boards[0].id;
+    saveBoards(store);
+    return toolResult(JSON.stringify({ ok: true, boardId, removedCards: (board.cards || []).length }, null, 2));
+  }
+
+  if (tool === "update_card") {
+    const cardId = String(args.cardId || "");
+    if (!cardId) throw new Error("cardId 不能为空");
+    const found = findCardEverywhere(store, cardId);
+    if (!found) throw new Error(`未找到卡片: ${cardId}`);
+    const { workspace, board, card } = found;
+    let hasChange = false;
+    if (typeof args.title === "string" && args.title.trim()) {
+      card.title = args.title.trim();
+      hasChange = true;
+    }
+    let changedSql;
+    if (typeof args.sql === "string" && args.sql.trim()) {
+      if (!/^(select|with)\b/i.test(args.sql.trim())) throw new Error("sql 必须是只读 SELECT/WITH 查询");
+      const newSql = args.sql.trim();
+      if (newSql !== card.sql) {
+        card.sql = newSql;
+        changedSql = newSql;
+        hasChange = true;
+      }
+    }
+    if (typeof args.database === "string") {
+      card.database = args.database;
+      hasChange = true;
+    }
+    if (typeof args.connectionId === "string") {
+      card.connectionId = args.connectionId; // 空串 = 跟随看板默认数据源
+      hasChange = true;
+    }
+    if (args.spec) {
+      const next = normalizeSpec(args.spec);
+      if (JSON.stringify(next) !== JSON.stringify(card.spec)) {
+        card.spec = next;
+        hasChange = true;
+      }
+    } else if (changedSql !== undefined) {
+      // spec 未显式提供但 SQL 改了：按新 SQL 重新推断，保证图表与查询一致
+      const next = inferSpecFromSql(changedSql);
+      if (JSON.stringify(next) !== JSON.stringify(card.spec)) {
+        card.spec = next;
+        hasChange = true;
+      }
+    }
+    if (typeof args.boardId === "string" && args.boardId && args.boardId !== board.id) {
+      const targetBoard = workspace.boards.find((item) => item.id === args.boardId);
+      if (!targetBoard) throw new Error(`当前看板库内不存在目标看板: ${args.boardId}`);
+      board.cards = board.cards.filter((item) => item.id !== cardId);
+      if (!Array.isArray(targetBoard.cards)) targetBoard.cards = [];
+      targetBoard.cards.push(card);
+      hasChange = true;
+    }
+    // 字段发生变化：旧 health 失效，清除后等待工作台重新渲染写入新状态
+    if (hasChange) delete card.health;
+    if (!hasChange) {
+      return toolResult(
+        JSON.stringify(
+          { ok: true, cardId, unchanged: true, message: "没有检测到字段变化（参数均为空或与原值相同）。" },
+          null,
+          2
+        )
+      );
+    }
+    saveBoards(store);
+    return toolResult(JSON.stringify({ ok: true, cardId, title: card.title }, null, 2));
   }
 
   if (tool === "remove_card") {

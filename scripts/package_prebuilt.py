@@ -16,7 +16,9 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -47,6 +49,52 @@ def detect_target() -> str:
         raise SystemExit(f"不支持的本机架构：{machine}（需 x64/arm64）")
     return f"{target_os}-{arch}"
 
+BACKEND_ENTRY = ROOT / "backend" / "index.js"
+PLUGIN_ID = "com.dnl.dbx-chart-board"
+PLUGIN_VERSION_PATTERN = re.compile(r'^const PLUGIN_VERSION = "([^"]+)";', re.MULTILINE)
+
+
+def verify_backend_version() -> None:
+    """backend/index.js 的 PLUGIN_VERSION 是编译期常量，必须与 manifest 同版本（宿主握手会比对两者）。"""
+    match = PLUGIN_VERSION_PATTERN.search(BACKEND_ENTRY.read_text(encoding="utf-8"))
+    if not match:
+        raise SystemExit(f"未在 {BACKEND_ENTRY} 找到 PLUGIN_VERSION 常量声明")
+    if match.group(1) != VERSION:
+        raise SystemExit(
+            f"版本不一致：backend/index.js PLUGIN_VERSION={match.group(1)}，"
+            f"manifest.json version={VERSION}；同步两处后再打包"
+        )
+
+
+def verify_sidecar_identity(exe: Path) -> None:
+    """对待打包的 Sidecar 做 plugin/initialize 握手：宿主同样比对该版本，旧二进制会被拒绝加载。"""
+    request = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "plugin/initialize",
+            "params": {"plugin": {"id": PLUGIN_ID}},
+        }
+    ) + "\n"
+    try:
+        result = subprocess.run(
+            [str(exe)], input=request, capture_output=True, text=True, encoding="utf-8", timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SystemExit(f"无法运行 Sidecar 校验身份：{exe}（{exc}）") from exc
+    first_line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
+    try:
+        actual = json.loads(first_line)["result"]["plugin"]["version"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise SystemExit(
+            f"Sidecar 未返回 plugin/initialize 结果：{exe}"
+            f"（stdout={result.stdout[:200]!r}，stderr={result.stderr[:200]!r}）"
+        )
+    if actual != VERSION:
+        raise SystemExit(
+            f"Sidecar 上报版本 {actual} 与 manifest {VERSION} 不一致：{exe}；"
+            "先用 bun --compile 重新编译 Sidecar 再打包"
+        )
 
 def main() -> None:
     target = sys.argv[1] if len(sys.argv) > 1 else detect_target()
@@ -56,6 +104,9 @@ def main() -> None:
     exe_source = ROOT / "backend" / "bin" / target / binary
     if not exe_source.is_file():
         raise SystemExit(f"缺少预编译 Sidecar：{exe_source}（先跑 scripts/build_sidecar.* 或 bun --compile）")
+
+    verify_backend_version()
+    verify_sidecar_identity(exe_source)
 
     package_name = f"com.dnl.dbx-chart-board-{VERSION}-{target}.dbxp"
     if STAGE.exists():
