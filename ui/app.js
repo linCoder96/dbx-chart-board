@@ -1446,20 +1446,29 @@
   }
 
   let deletePending = false;
+  /** 复位删除按钮：清布防态、移除实心危险色、恢复文案（超时/确认/切换看板共用） */
+  function resetDeleteConfirm() {
+    deletePending = false;
+    els.deleteBoard.classList.remove("confirming");
+    els.deleteBoard.textContent = "删除看板";
+  }
   async function deleteBoard() {
     const board = activeBoard();
     if (!board) return;
     if (!deletePending) {
       deletePending = true;
-      els.deleteBoard.textContent = "确认删除「" + board.name + "」？";
-      setTimeout(() => {
-        deletePending = false;
-        els.deleteBoard.textContent = "删除看板";
-      }, 4000);
+      // 计数取布防时刻快照：布防与确认之间若轮询/加卡导致卡片数变化，确认文案不随之漂移
+      const cardCount = (board.cards || []).length;
+      const hasCards = cardCount > 0;
+      els.deleteBoard.textContent = hasCards
+        ? "确认删除「" + board.name + "」？将一并删除 " + cardCount + " 张卡片"
+        : "确认删除「" + board.name + "」？";
+      // 仅非空看板用实心危险色强调（空看板保持轻量 ghost）
+      if (hasCards) els.deleteBoard.classList.add("confirming");
+      setTimeout(() => resetDeleteConfirm(), 4000);
       return;
     }
-    deletePending = false;
-    els.deleteBoard.textContent = "删除看板";
+    resetDeleteConfirm();
     for (const card of board.cards) disposeChart(card.id);
     boards = boards.filter((item) => item.id !== board.id);
     if (boards.length === 0) boards.push({ id: uid(), name: "我的看板", defaultConnectionId: "", cards: [] });
@@ -1479,6 +1488,7 @@
   function bindEvents() {
     els.boardSelect.addEventListener("change", async () => {
       activeBoardId = els.boardSelect.value;
+      resetDeleteConfirm(); // 布防针对旧看板：切看板先撤销，防止二次点击误删新看板
       await saveState();
       renderAll();
     });

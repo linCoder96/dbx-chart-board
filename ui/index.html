@@ -42,6 +42,9 @@
       button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
       button.ghost:hover { border-color: var(--accent); color: var(--accent); }
       button.danger:hover { border-color: var(--danger); color: var(--danger); }
+      /* 删除看板布防态：非空看板用实心危险色强调，与卡片级 danger（hover 变色）区分 */
+      button.confirming { background: var(--danger); border-color: var(--danger); color: #fff; }
+      button.confirming:hover { background: color-mix(in srgb, var(--danger) 88%, #000); border-color: var(--danger); color: #fff; }
       .banner { margin: 12px 16px 0; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 13px; }
       .cards { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); grid-auto-rows: 300px; gap: 14px; padding: 14px 16px; align-content: start; }
       .card { display: flex; flex-direction: column; min-height: 300px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; position: relative; }

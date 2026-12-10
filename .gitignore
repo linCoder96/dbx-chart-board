@@ -7,3 +7,4 @@
 /backend/bin/*
 !backend/bin/.gitkeep
 __pycache__/
+/.docs/

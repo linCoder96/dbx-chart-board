@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- 删除看板二次确认提示卡片数：布防文案在非空看板时显示「确认删除「X」？将一并删除 N 张卡片」
+  （N 取布防时刻快照，避免布防与确认间卡片数漂移），并给删除按钮加实心危险色（`confirming`）强调；
+  空看板保持轻量提示、不变色。删除逻辑（至少保留一个看板、兜底建板、落盘、重渲染）不变；
+  另修复布防态跨看板残留——切换看板时撤销未确认的删除布防，防止二次点击误删新看板。
+
 ## [0.2.2] - 2026-12-07
 
 ### Fixed
