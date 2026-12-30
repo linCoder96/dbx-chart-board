@@ -16,7 +16,7 @@
 | 发布说明 | `RELEASE_NOTES.md` |
 | 权限 | `host.data:read`, `host.connections:read`, `host.storage`, `host.ai` |
 | MCP 工具 | `add_card`, `update_card`, `remove_card`, `list_boards`, `create_board`, `rename_board`, `remove_board`（`external_tools: true`） |
-| 历史 PR | `t8y2/dbx-store#567`（0.1.0）、`#613`（0.2.0）、`#652`（0.2.1）、`#662`（0.2.2，均已合并并 pinned） |
+| 历史 PR | `t8y2/dbx-store#567`（0.1.0）、`#613`（0.2.0）、`#652`（0.2.1）、`#662`（0.2.2，均已合并并 pinned）、`#800`（0.2.3 候选，awaiting sign） |
 
 ## 提交到 dbx-store 所需（需公开源码仓库与 GitHub 账号）
 
