@@ -1,6 +1,29 @@
-# Release v0.2.2 — ChatBoard
+# Release v0.2.3 — ChatBoard
 
 ChatBoard turns SQL query results into a persistent, conversation-driven dashboard inside DBX: tell an agent what you want and it adds the chart card for you.
+
+## What's new in 0.2.3
+
+- **Export the whole board**: the topbar「导出看板」renders every card of the current board
+  into one 2x PNG laid out on the card grid (surface, titles, charts, badges); empty boards
+  show a hint and download nothing.
+- **New board dialog**:「+ 新建看板」now opens a dialog to pick the board's single default
+  datasource from existing database connections (optional) and name the board, instead of
+  silently inheriting the current board's datasource. The current board's source is
+  prefilled as the default; it can still be changed from the topbar picker later.
+- **Grounded Chat SQL generation**: before generating SQL, Chat mode inspects the target
+  connection via `host.data:read` (`information_schema`, dialect-aware for PostgreSQL /
+  SQL Server / MySQL·Doris and others), injects the real table(column:type) schema into the
+  prompt and only fills back SQL when grounding succeeded; missing datasource or failed
+  inspection aborts with a status reason instead of fabricating queries.
+- **Dialect guard for Chat SQL**: the prompt adds target-dialect boundaries (Doris/StarRocks
+  reject `WITH RECURSIVE`; use `sequence()/explode` or UNION ALL, `DATE_ADD/DATE_SUB/CURDATE`);
+  AI replies containing `WITH RECURSIVE` under Doris/StarRocks are rejected before fill-back.
+- **Delete fixes**: deleting a card now removes its DOM element too (no orphan card left on
+  screen), and deleting a board persists correctly (it no longer reappears after refresh).
+- **Delete board confirmation**: the confirm prompt shows the card count captured when
+  arming deletion, the danger button gets a solid confirming style, and switching boards
+  cancels an armed deletion so a second click cannot delete the wrong board.
 
 ## What's new in 0.2.2
 

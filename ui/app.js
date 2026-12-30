@@ -21,7 +21,13 @@
     workspaceName: document.getElementById("workspace-name"),
     datasource: document.getElementById("datasource-select"),
     newBoard: document.getElementById("new-board"),
+    boardDialog: document.getElementById("board-dialog"),
+    boardNameInput: document.getElementById("board-name-input"),
+    boardConnSelect: document.getElementById("board-conn-select"),
+    boardCreate: document.getElementById("board-create"),
+    boardCancel: document.getElementById("board-cancel"),
     deleteBoard: document.getElementById("delete-board"),
+    exportBoard: document.getElementById("export-board"),
     banner: document.getElementById("banner"),
     cards: document.getElementById("cards"),
     empty: document.getElementById("empty"),
@@ -833,10 +839,8 @@
         exportCardPng(card.id);
       } else if (act === "delete") {
         board.cards = board.cards.filter((item) => item.id !== card.id);
-        chartInstances.delete(card.id);
-        cardEls.delete(card.id);
         await saveState();
-        renderAll();
+        renderAll(); // renderAll 清理循环负责 dispose 图表、删 cardEls 条目并移除 DOM，勿在此预删，否则 DOM 孤儿残留
       }
     });
     return article;
@@ -929,6 +933,128 @@
     setStatus("已导出 PNG");
   }
 
+  /** 导出整个看板为一张 PNG：按卡片网格并集包围盒拼接底板/标题/图表/徽章，2x 像素比 */
+  async function exportBoardPng() {
+    const board = activeBoard();
+    if (!board) return;
+    const cardEls = [...els.cards.querySelectorAll(".card")];
+    if (!cardEls.length) {
+      setStatus("看板没有卡片，无法导出");
+      return;
+    }
+    const scale = 2;
+    const boardRect = els.cards.getBoundingClientRect();
+    const rootStyle = getComputedStyle(document.documentElement);
+    const surface = rootStyle.getPropertyValue("--surface").trim();
+    const fg = rootStyle.getPropertyValue("--fg").trim();
+    const muted = rootStyle.getPropertyValue("--muted").trim();
+    const border = rootStyle.getPropertyValue("--border").trim();
+    const bodyBg = getComputedStyle(document.body).backgroundColor;
+    const font = 'Inter, "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif';
+
+    // 预取每张卡片的 2x 图表位图，并量取相对看板的矩形（图表位图独立于 DOM 缩放，保证清晰）
+    const parts = [];
+    for (const el of cardEls) {
+      const r = el.getBoundingClientRect();
+      let bitmap = null;
+      let chartRect = null;
+      const chart = chartInstances.get(el.dataset.id);
+      const chartEl = el.querySelector(".chart");
+      if (chart && chartEl) {
+        bitmap = await loadImage(
+          chart.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "transparent" })
+        );
+        chartRect = chartEl.getBoundingClientRect();
+      }
+      parts.push({
+        el,
+        left: r.left - boardRect.left,
+        top: r.top - boardRect.top,
+        width: r.width,
+        height: r.height,
+        chartRect,
+        bitmap,
+      });
+    }
+    const minX = Math.min(...parts.map((p) => p.left));
+    const minY = Math.min(...parts.map((p) => p.top));
+    const maxX = Math.max(...parts.map((p) => p.left + p.width));
+    const maxY = Math.max(...parts.map((p) => p.top + p.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round((maxX - minX) * scale);
+    canvas.height = Math.round((maxY - minY) * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = bodyBg || "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    for (const p of parts) {
+      const x = Math.round((p.left - minX) * scale);
+      const y = Math.round((p.top - minY) * scale);
+      const w = Math.round(p.width * scale);
+      const h = Math.round(p.height * scale);
+      // 卡片底板与边框
+      ctx.fillStyle = surface;
+      roundedRect(ctx, x, y, w, h, 12 * scale);
+      ctx.fill();
+      ctx.strokeStyle = border;
+      ctx.lineWidth = scale;
+      ctx.stroke();
+      // 标题
+      const h2 = p.el.querySelector(".card-head h2");
+      const title = h2 && h2.textContent ? h2.textContent.trim() : "未命名卡片";
+      ctx.fillStyle = fg;
+      ctx.font = `650 ${13.5 * scale}px ${font}`;
+      ctx.textBaseline = "top";
+      ctx.fillText(title, x + 12 * scale, y + 9 * scale);
+      // 图表（或查询失败信息）
+      if (p.bitmap && p.chartRect) {
+        const cx = Math.round((p.chartRect.left - boardRect.left - minX) * scale);
+        const cy = Math.round((p.chartRect.top - boardRect.top - minY) * scale);
+        const cw = Math.round(p.chartRect.width * scale);
+        const ch = Math.round(p.chartRect.height * scale);
+        ctx.drawImage(p.bitmap, cx, cy, cw, ch);
+      } else {
+        const msg = p.el.querySelector(".card-body-msg");
+        const text = msg ? msg.textContent : "（无图表）";
+        ctx.fillStyle = muted;
+        ctx.font = `13px ${font}`;
+        ctx.textAlign = "center";
+        ctx.fillText(text, x + w / 2, y + h / 2 - 6 * scale);
+        ctx.textAlign = "left";
+      }
+      // 徽章行（行数/耗时/截断警告）
+      const badges = p.el.querySelectorAll(".badge");
+      if (badges.length) {
+        ctx.fillStyle = muted;
+        ctx.font = `11px ${font}`;
+        ctx.fillText([...badges].map((b) => b.textContent).join(" · "), x + 12 * scale, y + h - 20 * scale);
+      }
+    }
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    a.download = (board.name || "看板") + ".png";
+    a.click();
+    setStatus(`已导出看板「${board.name}」（${cardEls.length} 张卡片）`);
+  }
+
+  function loadImage(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = url;
+    });
+  }
+
+  function roundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
   // ---------- F5：网格布局（动态列数与卡片网格位） ----------
   function computeGridCols() {
     const width = els.cards.clientWidth || 800;
@@ -1255,18 +1381,99 @@
     els.dlgHint.textContent = "";
   }
 
-  function buildSqlPrompt(description) {
-    const dialect = context.dbType || datasourceOptions.find((item) => item.id === (els.fConnection.value || effectiveConnectionId(null)))?.dbType || "通用 SQL";
-    return [
-      `数据库方言：${dialect}`,
-      "用户想看的数据图表：" + description.trim(),
-      "请只输出一条 DBX 可执行的只读 SELECT 或 WITH 查询语句，不要解释、不要 markdown 代码围栏、不要分号以外的多语句。",
-      "输出必须是单条 SQL 文本本身。",
-    ].join("\n");
+  /** 按方言+目标库构造 information_schema 探库 SQL；显式 database 用字面量过滤（单引号转义），否则取连接当前库 */
+  function introspectionSql(dbType, database) {
+    const t = String(dbType || "").toLowerCase();
+    const isPg = t === "pg" || t.startsWith("pg") || t.includes("postgres");
+    const isMssql = t.includes("sqlserver") || t.includes("mssql");
+    const esc = String(database || "").replace(/'/g, "''");
+    let schemaFilter;
+    if (isPg) schemaFilter = database ? `table_schema = '${esc}'` : "table_schema = current_schema()";
+    else if (isMssql) schemaFilter = database ? `table_catalog = '${esc}'` : "1=1";
+    else schemaFilter = database ? `table_schema = '${esc}'` : "table_schema = DATABASE()";
+    return {
+      tables: `SELECT table_name FROM information_schema.tables WHERE ${schemaFilter} ORDER BY table_name LIMIT 200`,
+      columns: `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE ${schemaFilter} ORDER BY table_name, ordinal_position LIMIT 2000`,
+    };
   }
 
-  /** 清洗 AI 文本：去 markdown 围栏、截取第一条 SELECT/WITH、校验只读 */
-  function extractSql(text) {
+  /** 读取目标连接的表结构（表→列:类型），注入提示词避免模型凭空编造表/列名；失败返回 null 不阻断 */
+  async function readSchemaContext(connectionId, database, dbType) {
+    if (!connectionId || !plugin.capabilities || !plugin.capabilities.dataApi) return null;
+    const base = { connectionId, database: database || undefined, maxRows: 2000 };
+    let sqls = introspectionSql(dbType, database);
+    let tables;
+    try {
+      tables = (await queryDataBounded({ ...base, sql: sqls.tables })).rows || [];
+    } catch (error) {
+      // MySQL/Doris 形式失败：回退 PostgreSQL 形式再试一次
+      try {
+        sqls = introspectionSql("postgresql", database);
+        tables = (await queryDataBounded({ ...base, sql: sqls.tables })).rows || [];
+      } catch {
+        return null;
+      }
+    }
+    let columns = [];
+    try {
+      columns = (await queryDataBounded({ ...base, sql: sqls.columns })).rows || [];
+    } catch {
+      columns = [];
+    }
+    const colKeys = Object.keys(columns[0] || {});
+    const tableKey = colKeys.find((k) => /table/i.test(k)) || colKeys[0];
+    const columnKey = colKeys.find((k) => /column/i.test(k)) || colKeys[1] || colKeys[0];
+    const typeKey = colKeys.find((k) => /type/i.test(k)) || colKeys[colKeys.length - 1];
+    const tableKeyForTables = Object.keys(tables[0] || {})[0];
+    const byTable = new Map();
+    for (const row of columns) {
+      const t = String(row[tableKey] || "").trim();
+      if (!t) continue;
+      if (!byTable.has(t)) byTable.set(t, []);
+      byTable.get(t).push(`${row[columnKey] || ""}:${row[typeKey] || ""}`);
+    }
+    const lines = tables
+      .map((r) => String(r[tableKeyForTables] || "").trim())
+      .filter(Boolean)
+      .map((t) => {
+        const cols = (byTable.get(t) || []).slice(0, 40);
+        return cols.length ? `- ${t}(${cols.join(", ")})` : `- ${t}`;
+      });
+    let text = lines.join("\n");
+    if (text.length > 8000) text = text.slice(0, 8000) + "\n…（表结构过长已截断，请基于已列出的表/列编写）";
+    return text;
+  }
+
+  /** 按方言返回生成约束：明确目标库不支持的语法，防止 AI 生成方言不兼容 SQL */
+  function dialectConstraints(dialect) {
+    const t = String(dialect || "").toLowerCase();
+    if (t.includes("doris") || t.includes("starrocks") || t.includes("selectdb")) {
+      return [
+        "目标方言是 Doris/StarRocks 系列：不支持 WITH RECURSIVE 递归 CTE，禁止任何递归查询。",
+        "如需补齐缺失日期，用非递归方式（如 Doris 的 sequence()/explode 数字序列、或基于已有数据的日期范围、或固定 UNION ALL）。日期运算不要写 `CURDATE() - INTERVAL n DAY` 这类表达式算术，改用 DATE_SUB(CURDATE(), INTERVAL n DAY) / DATE_ADD(...) 等 Doris 内置函数；不要用 MySQL 专有且 Doris 不支持的语法。",
+      ];
+    }
+    return [];
+  }
+
+  function buildSqlPrompt(description, schemaContext, dialect) {
+    const lines = [
+      `数据库方言：${dialect}`,
+      ...dialectConstraints(dialect),
+      "用户想看的数据图表：" + description.trim(),
+    ];
+    if (schemaContext) {
+      lines.push("目标连接的库表结构（格式：表(列:类型, …)，只能引用其中真实存在的表与列，禁止编造）：");
+      lines.push(schemaContext);
+    } else {
+      lines.push("（未能读取目标连接的表结构：请勿编造表名/列名；若无法确定，请说明需要先连接数据源再重试）");
+    }
+    lines.push("请只输出一条 DBX 可执行的只读 SELECT 或 WITH 查询语句，不要解释、不要 markdown 代码围栏、不要分号以外的多语句。", "输出必须是单条 SQL 文本本身。");
+    return lines.join("\n");
+  }
+
+  /** 清洗 AI 文本：去 markdown 围栏、截取第一条 SELECT/WITH、校验只读与方言兼容 */
+  function extractSql(text, dialect) {
     let cleaned = String(text || "").trim();
     const fence = /```(?:sql)?\s*([\s\S]*?)```/i.exec(cleaned);
     if (fence) cleaned = fence[1].trim();
@@ -1276,6 +1483,10 @@
     const semi = sql.indexOf(";");
     if (semi >= 0) sql = sql.slice(0, semi).trim();
     if (!/^(select|with)\b/i.test(sql)) throw new Error("生成的 SQL 不是只读 SELECT/WITH，已拒绝。");
+    const t = String(dialect || "").toLowerCase();
+    if ((t.includes("doris") || t.includes("starrocks") || t.includes("selectdb")) && /\bwith\s+recursive\b/i.test(sql)) {
+      throw new Error("生成的 SQL 使用了 WITH RECURSIVE：Doris/StarRocks 不支持递归 CTE，已拒绝，请重新生成。");
+    }
     return sql;
   }
 
@@ -1290,6 +1501,27 @@
       await refreshAiAvailability();
       if (!aiModel) return;
     }
+    // 先读目标连接真实表结构：成功接地才允许生成，失败给出原因并中止（用户反对凭空臆测）
+    const targetConnectionId = els.fConnection.value || effectiveConnectionId(null);
+    const targetDatabase = els.fDatabase.value || defaultDatabase || "";
+    const targetDbType = datasourceOptions.find((item) => item.id === targetConnectionId)?.dbType || context.dbType;
+    const dialect = targetDbType || "通用 SQL";
+    if (!targetConnectionId) {
+      els.aiHint.textContent = "未能生成：请先选择数据源（或设置看板默认数据源），或改用 SQL 模式手写。";
+      return;
+    }
+    els.aiHint.textContent = "正在读取目标连接表结构…";
+    let schemaContext = null;
+    try {
+      schemaContext = await readSchemaContext(targetConnectionId, targetDatabase, targetDbType);
+    } catch {
+      schemaContext = null;
+    }
+    if (!schemaContext) {
+      const connName = (datasourceOptions.find((item) => item.id === targetConnectionId) || {}).name || targetConnectionId;
+      els.aiHint.textContent = `未能读取「${connName}」连接表结构：请确认该连接已打开且可查询，或改用 SQL 模式手写。`;
+      return;
+    }
     aiBusy = true;
     els.btnGenerateSql.disabled = true;
     const original = els.btnGenerateSql.textContent;
@@ -1299,9 +1531,9 @@
       const text = await plugin.ai.generateText({
         configId: aiModel.configId,
         model: aiModel.model,
-        prompt: buildSqlPrompt(description),
+        prompt: buildSqlPrompt(description, schemaContext, dialect),
       });
-      const sql = extractSql(text);
+      const sql = extractSql(text, dialect);
       els.fSql.value = sql;
       setChatMode("sql");
       els.dlgHint.textContent = "已生成 SQL，请检查后点「查询并智能生成」。";
@@ -1430,17 +1662,38 @@
   }
 
   // ---------- 看板操作 ----------
-  async function createBoard() {
-    const name = "看板 " + (boards.length + 1);
+  /** 打开新建看板对话框：从已有数据库数据源中选一个作为看板唯一默认源（可留空） */
+  function createBoard() {
+    els.boardNameInput.value = "看板 " + (boards.length + 1);
+    els.boardConnSelect.innerHTML = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = datasourceOptions.length ? "（暂不选择）" : "（无可用数据源）";
+    els.boardConnSelect.appendChild(placeholder);
+    for (const conn of datasourceOptions) {
+      const option = document.createElement("option");
+      option.value = conn.id;
+      option.textContent = conn.name + (conn.connected === false ? "（未连接）" : "");
+      els.boardConnSelect.appendChild(option);
+    }
+    // 预填当前看板的默认源（保持旧「沿用当前看板」行为为默认值，用户可改）
     const current = activeBoard();
+    els.boardConnSelect.value = (current && current.defaultConnectionId) || "";
+    els.boardDialog.showModal();
+  }
+
+  /** 确认创建看板：名称 + 所选默认源落盘 */
+  async function confirmCreateBoard() {
+    const name = els.boardNameInput.value.trim() || "看板 " + (boards.length + 1);
     const board = {
       id: uid(),
       name,
-      defaultConnectionId: (current && current.defaultConnectionId) || "",
+      defaultConnectionId: els.boardConnSelect.value || "",
       cards: [],
     };
     boards.push(board);
     activeBoardId = board.id;
+    els.boardDialog.close();
     await saveState();
     renderAll();
   }
@@ -1473,6 +1726,7 @@
     boards = boards.filter((item) => item.id !== board.id);
     if (boards.length === 0) boards.push({ id: uid(), name: "我的看板", defaultConnectionId: "", cards: [] });
     activeBoardId = boards[0].id;
+    ensureLocalWorkspace().boards = boards; // boards 重赋新数组后 v2State.workspaces[id].boards 仍是旧引用，须同步否则删除不落盘、刷新回退
     await saveState();
     renderAll();
   }
@@ -1536,7 +1790,10 @@
       }
     });
     els.newBoard.addEventListener("click", createBoard);
+    els.boardCreate.addEventListener("click", confirmCreateBoard);
+    els.boardCancel.addEventListener("click", () => els.boardDialog.close());
     els.deleteBoard.addEventListener("click", deleteBoard);
+    els.exportBoard.addEventListener("click", exportBoardPng);
     els.renameBoard.addEventListener("click", async () => {
       if (!renameMode) {
         const board = activeBoard();

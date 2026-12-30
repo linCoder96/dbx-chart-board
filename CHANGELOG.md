@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-30
+
+### Added
+- 看板级导出：顶栏「导出看板」把当前看板全部卡片按网格布局拼成一张 2x PNG 下载
+  （底板/标题/图表/徽章，空看板提示且不下载）。
+- 新建看板对话框：点「+ 新建看板」不再静默继承当前看板源，改为弹出对话框从已有数据库
+  数据源中选择该看板的唯一默认源（可留空），并支持自定义看板名称；预填当前看板源保持
+  旧行为为默认值。创建后仍可在顶部「默认数据源」下拉调整。
+
+### Fixed
+- Chat 模式生成 SQL 不再凭空编造：点「生成 SQL」前先用 `host.data:read` 对目标连接跑
+  `information_schema` 探库（方言按 pg / sqlserver / mysql·doris·其余规范化匹配，显式目标库
+  用转义字面量过滤、未指定取连接当前库，失败自动回退 PostgreSQL 形式），把真实表/列
+  （表(列:类型)）注入提示词并强约束「只能引用其中真实存在的表与列」；**探库成功接地才回填
+  SQL**，未选数据源或探库失败时中止生成并在状态行给出原因（请先选择数据源 / 确认连接已打开
+  或改用 SQL 模式手写），杜绝无结构生成导致的执行报错语句。
+- Chat 模式生成 SQL 方言约束：提示词按目标方言追加语法边界（Doris/StarRocks 不支持
+  `WITH RECURSIVE` 递归 CTE，日期序列须用 `sequence()/explode` 或固定 UNION ALL 等非递归写法，
+  日期运算只用 `DATE_ADD/DATE_SUB/CURDATE` 等 Doris 内置函数）；回填前二次校验——Doris/StarRocks
+  方言下若 AI 仍返回 `WITH RECURSIVE` 直接拒绝并提示重新生成，杜绝方言不兼容的报错语句。
+- 删除卡片残留：删除处理器原先 `cardEls.delete(card.id)` 只清 Map 条目、不移除 DOM 元素，
+  `renderAll` 清理循环遍历不到该条目，被删卡片 DOM 永远残留（存储已删、界面仍显示，刷新后
+  才消失）。改为只从 `board.cards` 移除并落盘，DOM/图表清理完全交给 `renderAll` 清理循环。
+- 删除看板不落盘：`deleteBoard` 用 `boards = boards.filter(...)` 重赋新数组，但
+  `v2State.workspaces[id].boards` 仍是旧引用，`saveState` 持久化旧数据——删看板后刷新又回来。
+  重赋后同步 `ensureLocalWorkspace().boards = boards`，删除才真正落盘。
+
 ### Changed
 - 删除看板二次确认提示卡片数：布防文案在非空看板时显示「确认删除「X」？将一并删除 N 张卡片」
   （N 取布防时刻快照，避免布防与确认间卡片数漂移），并给删除按钮加实心危险色（`confirming`）强调；
